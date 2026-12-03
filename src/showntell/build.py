@@ -16,7 +16,7 @@ from .checks import Checks, generated
 from .cues import CueResolver
 from .format import Block, Parser, inline_plain, parse_item, parse_narration, parse_table
 from .issues import Issue
-from .kinds.base import catalogue_format
+from .kinds.base import catalogue_entry, catalogue_format
 from .mermaid import asks_elk, diagram_type, parse_mermaid
 from .model import Say, Slide, Walkthrough
 from .trace import parse_trace
@@ -40,6 +40,17 @@ NOTE_WIDTH = 200  # characters of each
 def slugify(text: str) -> str:
     s = re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
     return s[:40].strip("-") or "slide"
+
+
+def _kind_recovery(kind: str) -> str:
+    """A concise valid-syntax snippet and progressive-disclosure pointer for DSL errors."""
+    entry = catalogue_entry(kind)
+    ex = ""
+    if entry and entry.get("example"):
+        lines = [ln for ln in entry["example"].splitlines() if ln.strip() and not ln.strip().startswith("It ")]
+        ex = "\n".join(lines[:4])
+    hint = f"Example:\n{ex}" if ex else ""
+    return f"{hint} Call slide_kind_help(['{kind}']) for full syntax.".strip()
 
 
 class Builder(CueResolver, Checks):
@@ -122,6 +133,27 @@ class Builder(CueResolver, Checks):
         sid = attrs.pop("id", "") or slugify(b.text)
         sid = self._unique_id(sid)
         icon = attrs.pop("icon", "")
+        if "voice" in attrs:
+            from .speech.base import contrast_voice, resolve_voice
+
+            raw_voice = str(attrs.pop("voice") or "").strip()
+            if raw_voice.lower() == "contrast":
+                attrs["voice"] = contrast_voice(self.w.voice)
+            elif raw_voice:
+                try:
+                    attrs["voice"] = resolve_voice(raw_voice)
+                except ValueError as e:
+                    self._issue("slide_option", f"Line {b.line}: slide `{sid}` voice: {e}", slide=sid, line=b.line)
+        if "speed" in attrs:
+            raw_speed = str(attrs.pop("speed") or "").strip()
+            if raw_speed:
+                try:
+                    sp = max(SPEED_RANGE[0], min(SPEED_RANGE[1], float(raw_speed)))
+                    attrs["speed"] = f"{sp:g}"
+                except ValueError:
+                    self._issue(
+                        "slide_option", f"Line {b.line}: slide `{sid}` speed `{raw_speed}` is not a number.", slide=sid, line=b.line
+                    )
         s = Slide(id=sid, title=inline_plain(b.text), classes=classes, attrs=attrs, line=b.line, rev=self.w.retired.get(sid, 0) + 1)
         s.kind = "title" if not self.w.slides else "text"
         if "chapter" in classes and self.w.slides:
@@ -432,8 +464,12 @@ class Builder(CueResolver, Checks):
             )
         moments, problems = parse_trace(b.text, s.visual["code"], s.visual.get("start", 1))
         for i, p in enumerate(problems):
-            fmt = catalogue_format("trace")
-            self._issue("trace_error", f"Line {b.line}: {p}.", f"Format: {fmt}" if i == 0 and fmt else "", line=b.line)
+            fix_txt = ""
+            if i == 0:
+                fmt = catalogue_format("trace")
+                rec = _kind_recovery("trace")
+                fix_txt = " ".join(x for x in (f"Format: {fmt}" if fmt else "", rec) if x)
+            self._issue("trace_error", f"Line {b.line}: {p}.", fix_txt, line=b.line)
         if not moments:
             return
         width = max((len(ln.expandtabs(4)) for ln in s.visual["code"].split("\n")), default=0)
@@ -479,7 +515,14 @@ class Builder(CueResolver, Checks):
             if it.get("label") in lead and self._known_icon(lead[it["label"]], b.line):
                 it["icon"] = lead[it["label"]]
         for i, p in enumerate(problems):  # the format once per block
-            self._issue(k.error_code, f"Line {b.line}: {p}.", k.fix() if i == 0 else k.hint, line=b.line)
+            if i == 0:
+                fix_txt = k.fix()
+                if k.name != "stat":
+                    rec = _kind_recovery(k.name)
+                    fix_txt = " ".join(x for x in (fix_txt, rec) if x)
+            else:
+                fix_txt = k.hint
+            self._issue(k.error_code, f"Line {b.line}: {p}.", fix_txt, line=b.line)
         if k.lines:
             self._check_code(vis)
         for code, message, fix in k.check(vis, b.line, self.limits):

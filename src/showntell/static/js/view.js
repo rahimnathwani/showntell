@@ -243,6 +243,7 @@ function applyVisual(st, slide, force, landed = false) {
   host.querySelectorAll(".active").forEach((e) => e.classList.remove("active"));
   host.querySelectorAll(".has-active").forEach((e) => e.classList.remove("has-active"));
   host.querySelectorAll(".ln.hl").forEach((e) => e.classList.remove("hl"));
+  host.querySelectorAll(".codebox.focusing:not(.scroll)").forEach((e) => e.classList.remove("focusing"));
   if (window.CSS?.highlights) CSS.highlights.delete("ptr");
   if (scrollCode(st, cueKey)) return; // the pointer is placed once the code has scrolled
   const target = st.cue && cueTarget(st.cue, slide);

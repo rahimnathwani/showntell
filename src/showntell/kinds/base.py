@@ -56,12 +56,19 @@ class Kind:
 
 
 @functools.cache
-def catalogue_format(name: str) -> str:
-    """A kind's `format` entry in text/kinds.json, the same text the slide-kinds resource gives."""
+def catalogue_entry(name: str) -> dict | None:
+    """A kind's full entry in text/kinds.json, or None."""
     for k in json.loads(CATALOGUE.read_text(encoding="utf-8"))["kinds"]:
         if k["kind"] == name:
-            return k.get("format", "")
-    return ""
+            return k
+    return None
+
+
+@functools.cache
+def catalogue_format(name: str) -> str:
+    """A kind's `format` entry in text/kinds.json, the same text the slide-kinds resource gives."""
+    entry = catalogue_entry(name)
+    return entry.get("format", "") if entry else ""
 
 
 def slug(text: str) -> str:

@@ -81,10 +81,15 @@ export function cueTarget(cue, slide, strict = false) {
     if (cue.text) {
       for (const ln of els) {
         const r = findText(ln.querySelector(".tx"), cue.text);
-        if (r) { ln.classList.add("hl"); range(r); return { rects: [...r.getClientRects()] }; }
+        if (r) {
+          ln.classList.add("hl");
+          ln.closest(".codebox")?.classList.add("focusing");
+          range(r);
+          return { rects: [...r.getClientRects()] };
+        }
       }
     }
-    els.forEach((e) => e.classList.add("hl"));
+    els.forEach((e) => { e.classList.add("hl"); e.closest(".codebox")?.classList.add("focusing"); });
     return { rects: els.map((e) => e.querySelector(".tx").getBoundingClientRect()) };
   }
   if (cue.kind === "item" || cue.kind === "row") {
@@ -99,7 +104,12 @@ export function cueTarget(cue, slide, strict = false) {
     for (const side of ["new", "old"]) {
       for (const ln of p.lines[side].values()) {
         const r = findText(ln.querySelector(".tx"), cue.text);
-        if (r) { ln.classList.add("hl"); range(r); return { rects: [...r.getClientRects()] }; }
+        if (r) {
+          ln.classList.add("hl");
+          ln.closest(".codebox")?.classList.add("focusing");
+          range(r);
+          return { rects: [...r.getClientRects()] };
+        }
       }
     }
     for (const e of [...p.items.values(), ...p.rows.values()]) {

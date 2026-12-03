@@ -48,6 +48,7 @@ async def test_tools_are_listed_with_titles(mcp):
             "list_walkthroughs",
             "preview_slides",
             "export_walkthrough",
+            "slide_kind_help",
         }
         assert all(t.title and t.description for t in tools.values())
 
@@ -60,10 +61,12 @@ async def test_writing_tools_are_not_read_only_or_destructive(mcp):
             assert (a.read_only_hint, a.destructive_hint, a.open_world_hint) == (False, False, False), name
 
 
-async def test_list_tool_is_read_only_and_closed_world(mcp):
+async def test_list_and_help_tools_are_read_only_and_closed_world(mcp):
     async with mcp as client:
-        (t,) = [t for t in (await client.list_tools()).tools if t.name == "list_walkthroughs"]
-        assert t.annotations.read_only_hint is True and t.annotations.open_world_hint is False
+        tools = {t.name: t for t in (await client.list_tools()).tools}
+        for name in ("list_walkthroughs", "slide_kind_help"):
+            t = tools[name]
+            assert t.annotations.read_only_hint is True and t.annotations.open_world_hint is False, name
 
 
 async def test_start_schema_offers_frames_and_voices(mcp):
@@ -510,3 +513,29 @@ def test_file_texts_override_only_what_mentions_the_link():
     changed = {k for k in base["replies"] if file["replies"][k] != base["replies"][k]}
     assert changed >= {"playable", "finished", "guide_send_link", "guide_tell_user"}
     assert all("{url}" not in file["replies"][k] for k in changed)
+
+
+async def test_slide_kind_help_directory_lookup_aliases_and_unknown(mcp):
+    async with mcp as client:
+        r = await client.call_tool("slide_kind_help", {})
+        assert not r.is_error and "memory" in text(r) and "reladraw" in text(r)
+        assert "memory" in r.structured_content["kinds"]
+
+        r = await client.call_tool("slide_kind_help", {"kinds": ["memory", "console", "cues", "bogus_kind"]})
+        t = text(r)
+        assert "## memory" in t and "## terminal" in t and "## cue_styles" in t
+        assert "Unknown slide kind(s): `bogus_kind`" in t
+        assert r.structured_content["kinds"] == ["memory", "terminal", "cue_styles"]
+        assert r.structured_content["unknown"] == ["bogus_kind"]
+
+
+async def test_viewer_preferences_injected_locally_not_in_hosted(service, tmp_path):
+    (service.store.data_dir / "preferences.md").write_text("Prefer Python examples and keep runs under 2 minutes.\n", encoding="utf-8")
+    async with Client(create_mcp(service)) as client:
+        r = await client.call_tool("start_walkthrough", {"title": "Caching", "opening": OPENING})
+        msg = text(r)
+        assert "## Viewer preferences" in msg and "Prefer Python examples" in msg
+    # Hosted mode never reads local preferences.md
+    from showntell.server import _viewer_preferences
+
+    assert _viewer_preferences(tmp_path / "missing") == ""

@@ -35,7 +35,7 @@ TOLERANCE = 0.2  # seconds between the timeline and the file's duration
 # veryfast 10.2x, JPEG frames 16x. Most frames repeat the last, so decoding and encoding them
 # costs more than capturing; JPEG decodes fastest and x264 re-compresses to 4:2:0 regardless.
 PRESET = "veryfast"
-IMAGE = "jpeg"
+IMAGE = "png"
 
 
 def require_ffmpeg() -> None:
@@ -138,7 +138,7 @@ def _segment_cmd(fps: int, out: Path, image: str) -> list[str]:
         "-preset",
         PRESET,
         "-crf",
-        "20",
+        "19",
         "-tune",
         "stillimage",
         "-pix_fmt",

@@ -44,7 +44,9 @@ Title-and-visual slides in a row look like a document. Give each slide the look 
 | **Full** | a big drawing, diagram, screenshot or chart | `{.full}`: edge to edge, the title small in a corner |
 | **Statement** | a claim, a definition, a turning point | no visual and one `>` sentence, shown large; `**bold**` words take the accent colour |
 
-- **Vary the look.** Two slides in a row with the same visual and layout read as one long slide (`same_look`): change the layout or the visual.
+- **Vary the look.** Two slides in a row with the same visual and layout read as one long slide (`same_look`): change the layout or the visual. Use a **Statement** slide (`## Kicker` + one `>` sentence with `**accent**` words) as a visual breather after two or three dense slides.
+- **Exact DSL syntax.** Before writing `memory`, `trace`, `reladraw`, `plot`, `chart`, `svg` or `drawio` for the first time in a session, call `slide_kind_help(kinds=[...])` for the exact syntax and a worked example.
+- **Morph across slides.** On two consecutive `svg` slides where parts move or resize (`## Next {.morph}`), keep the same `id`s and numeric attributes (or matching transforms) so elements glide across instead of cutting.
 - **Icons.** Lucide names (`database`, `server`, `lock`, `zap`, `clock`): `- :database: **Postgres**: …` in lists and cards, `:clock: p95: 420 ms` in stats, `> :zap: …` takeaways, `{icon=rocket}` on the title or a chapter heading, `<use href="icon:cloud" x="40" y="40" width="64"/>` in drawings (`icon_unknown` names close ones).
 - **Colour.** Drawings tell parts apart with `var(--c1)` to `var(--c6)`: one colour per kind of thing, the same on every slide.
 

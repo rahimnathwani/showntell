@@ -129,6 +129,12 @@ def voice_misses(asked: str, voice: str) -> list[str]:
     return [w for w in _words(asked) if w in traits and w not in VOICES.get(voice, "")]
 
 
+def contrast_voice(voice: str) -> str:
+    """A voice in the same accent with the opposite sex, for two-speaker slides or contrast."""
+    pairs = {"af": "am_michael", "am": "af_heart", "bf": "bm_george", "bm": "bf_emma"}
+    return pairs.get((voice or DEFAULT_VOICE)[:2], "am_michael")
+
+
 @dataclass
 class Token:
     """A spoken token with its time span, in the order spoken."""

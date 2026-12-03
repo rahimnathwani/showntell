@@ -67,6 +67,8 @@ export default {
       const len = +(line.dataset.len ||= Math.ceil(line.getTotalLength()));
       line.style.strokeDasharray = p < 1 ? `${len}` : "";
       line.style.strokeDashoffset = p < 1 ? `${len * (1 - p)}` : "";
+      const area = g.querySelector(".area");
+      if (area) area.style.opacity = p < 1 ? (p * p).toFixed(3) : "";
       const dots = g.querySelectorAll(".dot"), n = dots.length;
       dots.forEach((d, i) => { d.style.opacity = p < 1 && (n < 2 ? 0 : i / (n - 1)) > p ? 0 : ""; });
       const label = g.querySelector(".slabel");
@@ -124,11 +126,16 @@ function drawChart(v, [W, H]) {
     const x = (i) => m.l + (n === 1 ? iw / 2 : (i / (n - 1)) * iw);
     v.x.forEach((xv, i) => { marks += t(x(i), m.t + ih + 34, xv, "tick"); });
     const labelY = spread(v.series.map((s) => y(s.values[s.values.length - 1] ?? 0) - 16), LABEL_GAP, m.t + 20, m.t + ih - 4);
+    const baseY = y(Math.max(lo, 0));
     v.series.forEach((s, si) => {
       const col = PALETTE[si % PALETTE.length];
       const pts = s.values.map((val, i) => `${x(i)},${y(val)}`).join(" ");
       const last = s.values.length - 1;
+      const area = s.values.length >= 2
+        ? `<polygon points="${x(0)},${baseY} ${pts} ${x(last)},${baseY}" class="area"/>`
+        : "";
       marks += `<g class="entry series" data-id="${esc(s.id)}" data-idx="${si}" style="--c:${col}">`
+        + area
         + `<polyline points="${pts}" class="line"/>`
         + s.values.map((val, i) => `<circle cx="${x(i)}" cy="${y(val)}" r="7" class="dot"><title>${esc(`${s.name}: ${fmt(val, v.unit)}`)}</title></circle>`).join("")
         + (last >= 0 ? t(Math.min(W - m.r, x(last)) - 8, labelY[si], s.name, "slabel", "end") : "")

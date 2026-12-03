@@ -102,3 +102,19 @@ def test_gap_reports_the_size_of_the_slide_that_ended_it():
 def test_count_slides_skips_headings_in_code():
     md = "## One\n\n```python\n# a comment\n```\n\nSpoken.\n\n### Two {.side}\n\n#nothash\n"
     assert _eval().count_slides(md) == 2
+
+
+def test_residual_checks_and_summarize_report_final_issues(build):
+    w, _ = build(
+        "# T\n\nOpening with `foo`.\n\n"
+        "## One {#one}\n\n- **A**: first\n\nFirst.\n\n"
+        "## Two {#two}\n\n- **B**: second\n\nSecond.\n\n"
+        "## Three {#three}\n\n- **C**: third\n\nThird.\n"
+    )
+    ev = _eval()
+    total, codes = ev.residual_checks(w)
+    assert total > 0 and "opening_code_names" in codes and "plain_run" in codes and "same_look" in codes
+    summary = ev.summarize(w)
+    assert summary["residual_issues"] == total
+    assert summary["residual_codes"] == codes
+    assert summary["statements"] == 0

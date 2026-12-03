@@ -72,6 +72,7 @@ class Session:
         self.builder = Builder(w, store.walk_dir(w.id) / "assets", hosted=store.hosted is not None)
         self.subscribers: set[asyncio.Queue] = set()
         self.player_issues: list[Issue] = []
+        self.had_player_issues: set[str] = set()
         self.reported: set[str] = set()
         # Findings that need audio (timing), reported on the next call after the audio arrives.
         self.late_issues: list[Issue] = []
@@ -209,6 +210,8 @@ class Session:
                 raise ValueError(over)
         issues = list(dict.fromkeys(issues + [x for x in b.issues if x not in issues]))
         self._take_notes(scratch)  # every check has passed: from here on the walkthrough changes
+        # Previous player findings on this slide were for its old layout; let a re-check report afresh.
+        self.reported = {x for x in self.reported if not (isinstance(x, Issue) and x.slide == new.id)}
         # Someone may be watching: keep showing the voiced old version until the new one has
         # its audio, so a revision never makes the viewer wait.
         stage = bool(self.subscribers) and all(x.status == "ready" for x in old.says if x.text)
@@ -599,7 +602,12 @@ class Session:
         if say.pause or not say.text:
             return 0
         narrator = self.store.narrator
-        key, spoken = narrator.prepare(say.text, say.code, say.overrides, self.w.voice, self.w.speed)
+        voice = slide.attrs.get("voice") or self.w.voice
+        try:
+            speed = float(slide.attrs["speed"]) if slide.attrs.get("speed") else self.w.speed
+        except ValueError:
+            speed = self.w.speed
+        key, spoken = narrator.prepare(say.text, say.code, say.overrides, voice, speed)
         say.key = key
         say.status = "pending"
         if order is None:
@@ -620,7 +628,7 @@ class Session:
                 loop.call_soon_threadsafe(self._audio, slide.id, sid, result, key)
 
         user = f"{self.w.owner.get('iss', '')} {self.w.owner.get('sub', '')}" if self.w.owner else ""
-        narrator.request(key, spoken, self.w.voice, self.w.speed, order, done, user=user)
+        narrator.request(key, spoken, voice, speed, order, done, user=user)
         return 0 if hit else 1
 
     def _audio(self, slide_id: str, say_id: str, result: dict, key: str = "") -> None:
@@ -787,6 +795,8 @@ class Session:
         if issue is not None and issue not in self.reported:
             self.reported.add(issue)
             self.player_issues.append(issue)
+            if issue.slide and issue.code not in ("viewer_waited", "slow_render"):
+                self.had_player_issues.add(issue.slide)
 
     def take_player_issues(self) -> list[Issue]:
         out, self.player_issues = self.player_issues, []

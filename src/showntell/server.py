@@ -4,6 +4,7 @@
 # evaluated inside `create_mcp`, where `arg_text` reads the client's delivery mode and hosted text.
 
 import asyncio
+import difflib
 import html
 import json
 import logging
@@ -23,6 +24,7 @@ from starlette.responses import FileResponse, HTMLResponse, JSONResponse, Redire
 
 from . import __version__, access, browser
 from .build import LIMITS
+from .config import Config
 from .hosted import user_of
 from .issues import as_dict, line_text, summarize
 from .service import RPC_METHODS, LocalService, mmss
@@ -111,6 +113,104 @@ def guide(frame: str, deliver: str = "link", hosted: bool = False) -> str:
 
 _tool_text, _arg_text, _reply, _guide = tool_text, arg_text, reply, guide
 
+KIND_ALIASES = {
+    "console": "terminal",
+    "exchange": "chat",
+    "mermaid": "diagram",
+    "latex": "math",
+    "tex": "math",
+    "drawing": "svg",
+    "cards": "list",
+    "timeline": "list",
+    "quiz": "list",
+    "checklist": "list",
+    "steps": "list",
+    "stack": "list",
+    "cues": "cue_styles",
+}
+
+
+@lru_cache(maxsize=1)
+def _load_kinds() -> dict:
+    return json.loads((TEXT / "kinds.json").read_text(encoding="utf-8"))
+
+
+def _format_kind_help(requested: list[str] | None) -> tuple[str, dict]:
+    data = _load_kinds()
+    by_name = {k["kind"]: k for k in data["kinds"]}
+    all_names = list(by_name)
+    if not requested:
+        lines = [
+            "Slide kinds (call `slide_kind_help` with specific `kinds` for full syntax, cues and examples):",
+            *[f"- **{k['kind']}**: {k['use']} — `{k['fence']}`" for k in data["kinds"]],
+            "- **cue_styles**: `{.circle}`, `{.underline}`, `{.arrow}`, `{.highlight}`, `{.zoom}`, `{.decode}`",
+            "- **layouts**: `.side`, `.pair`, `.full`, `.morph`, statement (no visual), `{icon=name}`",
+        ]
+        return "\n".join(lines), {"kinds": all_names}
+    seen: list[str] = []
+    unknown: list[str] = []
+    for raw in requested:
+        name = (raw or "").strip().lower()
+        if not name:
+            continue
+        name = KIND_ALIASES.get(name, name)
+        if name in by_name or name in ("cue_styles", "layouts"):
+            if name not in seen:
+                seen.append(name)
+        else:
+            unknown.append(raw)
+    sections: list[str] = []
+    for name in seen:
+        if name == "cue_styles":
+            cs = data["cue_styles"]
+            rows = [f"- `.{k}`: {v}" for k, v in cs["styles"].items()]
+            sections.append(f"## cue_styles\nSyntax: `{cs['syntax']}`\n" + "\n".join(rows))
+        elif name == "layouts":
+            ly = data["layouts"]
+            rows = [f"- `{k}`: {v}" for k, v in ly["layouts"].items()]
+            sections.append(f"## layouts\nSyntax: `{ly['syntax']}`\n" + "\n".join(rows) + f"\n- **icons**: {ly['icons']}")
+        else:
+            k = by_name[name]
+            parts = [
+                f"## {k['kind']}",
+                f"- **Use:** {k['use']}",
+                f"- **Fence:** `{k['fence']}`",
+                f"- **Cues:** {k['point']}",
+                f"- **Reveal:** {k['reveal']}",
+            ]
+            if k.get("format"):
+                parts.append(f"- **Format:** {k['format']}")
+            if k.get("details"):
+                parts.append(f"- **Details:** {k['details']}")
+            if k.get("example"):
+                parts.append(f"```markdown\n{k['example']}\n```")
+            sections.append("\n".join(parts))
+    if unknown:
+        choices = [*all_names, *KIND_ALIASES, "cue_styles", "layouts"]
+        hints = []
+        for u in unknown:
+            close = difflib.get_close_matches(u.lower(), choices, n=3, cutoff=0.4)
+            hints.append(f"`{u}`" + (f" (did you mean {', '.join(f'`{c}`' for c in close)}?)" if close else ""))
+        sections.append(f"Unknown slide kind(s): {', '.join(hints)}. Available kinds: {', '.join(all_names)}, cue_styles, layouts.")
+    return "\n\n".join(sections), {"kinds": seen, "unknown": unknown}
+
+
+def _viewer_preferences(data_dir: Path | None = None) -> str:
+    """Standing viewer preferences from `<data_dir>/preferences.md` (local mode only)."""
+    root = data_dir or Config().data_dir
+    pref = root / "preferences.md"
+    if not pref.is_file():
+        return ""
+    try:
+        text = pref.read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+    if not text:
+        return ""
+    if len(text) > 2000:
+        text = text[:2000].rstrip() + "\n..."
+    return f"## Viewer preferences\n\nFrom `{pref}` (the current request wins where they conflict):\n\n{text}\n\n"
+
 
 def _shared_folders(ctx: Context) -> ListRoots | None:
     """Ask for the folders the client shares (MCP roots), when it says it can list them. The SDK
@@ -187,6 +287,7 @@ def create_mcp(service, project_dir_default: str | None = None, deliver: str = "
     by_file = deliver == "file"
     h = getattr(getattr(service, "store", None), "hosted", None)  # hosted.Hosted, in hosted mode
     hosted = h is not None
+    data_dir = getattr(getattr(service, "store", None), "data_dir", None)
 
     # The text for this client's delivery mode, under the usual names.
     def tool_text(name: str, key: str = "description", default: str = "") -> str:
@@ -199,7 +300,12 @@ def create_mcp(service, project_dir_default: str | None = None, deliver: str = "
         return _reply(name, default, deliver, hosted, **kw)
 
     def guide(frame: str) -> str:
-        return _guide(frame, deliver, hosted)
+        g = _guide(frame, deliver, hosted)
+        if not hosted:
+            prefs = _viewer_preferences(data_dir)
+            if prefs:
+                return prefs + g
+        return g
 
     def who(ctx: Context | None) -> dict:
         """Hosted: the signed-in caller as `user=` for the service, after the rate limit; {} locally."""
@@ -434,9 +540,20 @@ def create_mcp(service, project_dir_default: str | None = None, deliver: str = "
             text += " The player shows the new version now and fills in its audio as it is voiced."
         if not by_file:
             text += f"\nWatch only this slide: {_slide_link(r['url'], r['slide'])}"
+        if r.get("layout_checked") and not r["player_issues"]:
+            text += "\nRe-checked layout: no visual issues."
         issues = _issues_text(r["issues"], r["player_issues"])
+        full = text + ("\n" + issues if issues else "")
+        if r.get("thumb"):
+            return CallToolResult(
+                content=[
+                    TextContent(type="text", text=full),
+                    TextContent(type="text", text=f"Slide `{r['slide']}` now:"),
+                    ImageContent(type="image", data=r["thumb"]["png"], mime_type="image/png"),
+                ]
+            )
         return _result(
-            text + ("\n" + issues if issues else ""),
+            full,
             {
                 "url": r["url"],
                 "status": "revised",
@@ -503,10 +620,11 @@ def create_mcp(service, project_dir_default: str | None = None, deliver: str = "
         }
         if not r.get("thumbs"):
             return _result(text, data)
-        # Pictures of the alike slides; no structured content, which some clients prefer over pictures.
+        # Pictures of findings, alike runs and custom drawings; no structured content, which some clients prefer over pictures.
         content: list = [TextContent(type="text", text=text)]
         for th in r["thumbs"]:
-            content.append(TextContent(type="text", text=f"Slide `{th['id']}`:"))
+            label = f"Slide `{th['id']}` ({th['reason']}):" if th.get("reason") else f"Slide `{th['id']}`:"
+            content.append(TextContent(type="text", text=label))
             content.append(ImageContent(type="image", data=th["png"], mime_type="image/png"))
         return CallToolResult(content=content)
 
@@ -615,6 +733,17 @@ def create_mcp(service, project_dir_default: str | None = None, deliver: str = "
             content.append(TextContent(type="text", text=issues))
         # No structured content here: clients that prefer it would drop the pictures.
         return CallToolResult(content=content)
+
+    @mcp.tool(
+        title=tool_text("slide_kind_help", "title", "Slide kind help"),
+        description=tool_text("slide_kind_help"),
+        annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False),
+    )
+    async def slide_kind_help(
+        kinds: Annotated[list[str] | None, Field(description=arg_text("slide_kind_help", "kinds"))] = None,
+    ) -> CallToolResult:
+        text, data = _format_kind_help(kinds)
+        return _result(text, data)
 
     if hosted:
 

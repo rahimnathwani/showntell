@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import copy
 import json
 import re
 import shutil
@@ -30,6 +31,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
+from showntell.build import Builder  # noqa: E402
 from showntell.checks import _layout, look  # noqa: E402
 from showntell.model import Walkthrough  # noqa: E402
 
@@ -108,6 +110,7 @@ async def run_agent(prompt: dict, model: str, data_dir: Path, port: int, play: b
     url = None
     tool_names: dict[str, str] = {}
     tool_inputs: dict[str, dict] = {}
+    slide_player_issues: dict[str, set[tuple[str, str]]] = {}
     try:
         # One hung agent must not hold the whole batch: kill it and record the timeout.
         async with asyncio.timeout(RUN_TIMEOUT):
@@ -152,11 +155,20 @@ async def run_agent(prompt: dict, model: str, data_dir: Path, port: int, play: b
                             data = json.loads(text)
                         except ValueError:
                             data = None
+                        if name == "revise_slide":
+                            rev_sid = str(tool_inputs.get(block.get("tool_use_id"), {}).get("slide", ""))
+                            if rev_sid:
+                                slide_player_issues.pop(rev_sid, None)
                         if isinstance(data, dict):
                             text = data.get("message", text)
                             for d in data.get("issues", []) + data.get("player_issues", []):
                                 if isinstance(d, dict):
                                     marks["issue_codes"][d.get("code", "other")] = marks["issue_codes"].get(d.get("code", "other"), 0) + 1
+                            for d in data.get("player_issues", []):
+                                if isinstance(d, dict):
+                                    slide_player_issues.setdefault(d.get("slide") or "", set()).add(
+                                        (d.get("code", "other"), d.get("message", ""))
+                                    )
                             marks["issues"] += len(data.get("issues", []))
                             marks["player_issues"] += len(data.get("player_issues", []))
                         else:
@@ -166,7 +178,14 @@ async def run_agent(prompt: dict, model: str, data_dir: Path, port: int, play: b
                             for code in re.findall(r"^- .*\((\w+)\)$", text, re.M):
                                 marks["issue_codes"][code] = marks["issue_codes"].get(code, 0) + 1
                             if "The open player reported" in text:
-                                marks["player_issues"] += text.split("The open player reported")[1].count("\n- ")
+                                psec = text.split("The open player reported", 1)[1]
+                                marks["player_issues"] += psec.count("\n- ")
+                                for ln in re.findall(r"^- (.+)$", psec, re.M):
+                                    m_slide = re.search(r"\bSlide\s+`?([a-z0-9-]+)`?:", ln)
+                                    m_code = re.search(r"\((\w+)\)$", ln)
+                                    sid = m_slide.group(1) if m_slide else ""
+                                    code = m_code.group(1) if m_code else "other"
+                                    slide_player_issues.setdefault(sid, set()).add((code, ln))
                         if (
                             name in ("start_walkthrough", "add_slides")
                             and "playable_at" not in marks
@@ -195,6 +214,8 @@ async def run_agent(prompt: dict, model: str, data_dir: Path, port: int, play: b
     marks["exit"] = proc.returncode
     marks["wall"] = round(time.time() - t0, 1)
     marks["url"] = url
+    marks["final_player_issues"] = sum(len(v) for v in slide_player_issues.values())
+    marks["kind_help"] = sum(1 for _, n in marks.get("tool_calls", []) if n == "slide_kind_help")
     if player_task:
         marks["player"] = await player_task
     if "start_call" in marks and "playable_at" in marks:
@@ -472,6 +493,21 @@ def asr_checks(w: Walkthrough, audio_dir: Path) -> dict:
 PLAIN = ("list", "table", "text")  # visuals made only of words
 
 
+def residual_checks(w: Walkthrough | None) -> tuple[int, dict[str, int]]:
+    """Run static slide and walkthrough checks on a copy of the final walkthrough to count
+    issues still present after any revisions."""
+    if not w or not w.slides:
+        return 0, {}
+    w_copy = copy.deepcopy(w)
+    b = Builder(w_copy, Path(tempfile.gettempdir()) / "showntell-eval-unused")
+    b.issues = []
+    for s in w_copy.slides:
+        b._check_finished_slide(s)
+    b.check_all()
+    counts = Counter(i.code for i in b.issues)
+    return sum(counts.values()), dict(counts)
+
+
 def summarize(w: Walkthrough | None, expect: list[str] | None = None) -> dict:
     """What the walkthrough holds. `plain_share` is the share of content slides (not the title or
     chapter cards) that are only lists, tables or text; `fit` is whether any of the visuals the
@@ -522,6 +558,7 @@ def summarize(w: Walkthrough | None, expect: list[str] | None = None) -> dict:
     styled = [(s, c) for s in content for x in s.says for c in x.cues]
     zooms = [(s, c) for s, c in styled if "zoom" in (c.get("style") or "").split()]
     shots = Counter(s.id for s, c in zooms if c.get("target") not in ("", "#", None))
+    res_total, res_codes = residual_checks(w)
     return {
         "zooms": len(zooms),
         "zoom_slides": len(shots),
@@ -557,6 +594,8 @@ def summarize(w: Walkthrough | None, expect: list[str] | None = None) -> dict:
         "icons": sum(1 for s in w.slides for _ in s.icons),
         "alike": sum(1 for a, b in zip(shapes, shapes[1:], strict=False) if a == b and a[0] not in ("text", "svg")),
         "looks": [look(s) for s in w.slides],
+        "residual_issues": res_total,
+        "residual_codes": res_codes,
     }
 
 
@@ -580,6 +619,7 @@ async def main() -> None:
         for r in results:
             w = walkthrough_for(Path(args.data), r.get("url"))
             r.update(start_metrics(r))
+            r["kind_help"] = sum(1 for _, n in r.get("tool_calls", []) if n == "slide_kind_help")
             if w:
                 r["summary"] = summarize(w, expect.get(r["id"]))
                 if not args.no_asr:
@@ -653,8 +693,8 @@ def gap_split(r: dict) -> str:
 
 def print_table(results: list[dict]) -> None:
     head = (
-        "| run | model | start s | tools before | link s | gap2 s | wait/write/other s | opening s | first sound s | total s | cost | slides | min | issues | render err | stalls | stall s | longest wait s | cue acc | missing/min | preview "
-        "| s/slide | s/change | >20 s | zooms | multi-shot | forced | decode | quiz | small text | plain | fit | variety | layouts | takeaways | icons "
+        "| run | model | start s | tools before | link s | gap2 s | wait/write/other s | opening s | first sound s | total s | cost | slides | min | issues | res issues | final pl | render err | stalls | stall s | longest wait s | cue acc | missing/min | preview | help "
+        "| s/slide | s/change | >20 s | zooms | multi-shot | forced | decode | quiz | small text | plain | fit | variety | layouts | takeaways | stmt | icons "
         "| alike | features |"
     )
     print("\n" + head + "\n|" + "---|" * (head.count("|") - 1))
@@ -665,14 +705,17 @@ def print_table(results: list[dict]) -> None:
             f"{r.get('link_after_start', '-')} | {r.get('gap2_s', '-')} | {gap_split(r)} | {s.get('opening_s', '-')} | "
             f"{pl.get('first_sound_s') or '-'} | {r.get('finished_at', 0):.0f} | "
             f"${r.get('cost') or 0:.2f} | {s.get('slides', '-')} | {s.get('duration_s', 0) / 60:.1f} | {r['issues']} | "
+            f"{s.get('residual_issues', '-')} | {r.get('final_player_issues', '-')} | "
             f"{len(pl.get('render_errors', [])) if pl else '-'} | {pl.get('stalls', '-')} | {pl.get('stall_s', '-')} | "
             f"{pl.get('longest_stall_s', '-')} | "
             f"{a.get('cue_accuracy', '-')} | {a.get('missing_per_min', '-')} | "
-            f"{sum(1 for _, n in r.get('tool_calls', []) if n == 'preview_slides')} | {s.get('s_per_slide', '-')} | {s.get('s_per_change', '-')} | "
+            f"{sum(1 for _, n in r.get('tool_calls', []) if n == 'preview_slides')} | "
+            f"{r.get('kind_help', sum(1 for _, n in r.get('tool_calls', []) if n == 'slide_kind_help'))} | "
+            f"{s.get('s_per_slide', '-')} | {s.get('s_per_change', '-')} | "
             f"{s.get('long_slides', '-')} | {s.get('zooms', '-')} | {s.get('multi_shot', '-')} | {s.get('forced_zooms', '-')} | "
             f"{s.get('decodes', '-')} | {'yes' if s.get('quiz') else 'no'} | {r.get('issue_codes', {}).get('text_too_small', 0)} | {s.get('plain_share', '-')} | "
             f"{'-' if s.get('fit') is None else 'yes' if s['fit'] else 'no'} | {s.get('variety', '-')} | {s.get('layouts', '-')} | "
-            f"{s.get('takeaways', '-')} | {s.get('icons', '-')} | {s.get('alike', '-')} | {', '.join(s.get('features', [])) or '-'} |"
+            f"{s.get('takeaways', '-')} | {s.get('statements', '-')} | {s.get('icons', '-')} | {s.get('alike', '-')} | {', '.join(s.get('features', [])) or '-'} |"
         )
 
 

@@ -123,11 +123,27 @@ class LocalService:
 
     async def revise(self, handle: str, slide: str, markdown: str, user=None) -> dict:
         s = self.store.by_handle(handle, user)
+        had_layout_issue = slide in s.had_player_issues
+        was_finished = s.w.status == "finished"
         r = s.revise(slide, markdown)
         if s.w.slides and s.w.slides[0].id == slide:  # the poster shows the title slide; finish draws a new one
             (self.store.walk_dir(s.w.id) / "poster.png").unlink(missing_ok=True)
         r["issues"] = _dicts(r["issues"] + s.take_late_issues())
-        return {**r, "url": s.url, "player_issues": _dicts(s.take_player_issues())}
+        thumb = None
+        layout_checked = False
+        if self.layout_check and not r.get("staged") and (was_finished or had_layout_issue):
+            checked, thumb = await self._check_slide_layout(s, r["slide"])
+            layout_checked = thumb is not None
+            if layout_checked and not any(i.get("slide") == r["slide"] for i in checked):
+                s.had_player_issues.discard(r["slide"])
+        player_issues = _dicts(s.take_player_issues())
+        return {
+            **r,
+            "url": s.url,
+            "player_issues": player_issues,
+            "thumb": thumb,
+            "layout_checked": layout_checked,
+        }
 
     async def insert(self, handle: str, after: str, markdown: str, user=None) -> dict:
         s = self.store.by_handle(handle, user)
@@ -163,13 +179,26 @@ class LocalService:
         layout = self.layout_check and check
         runs = [[x.id for x in run] for run in alike_runs(s.w.slides)]
         shots: dict[str, bytes] = {}
+        reasons: dict[str, str] = {}
         want = [sid for run in runs for sid in run][:ALIKE_SHOTS_MAX]
-        unchecked = await self._check_layout(s, want, shots) if layout else None
+        unchecked = await self._check_layout(s, want, shots, reasons) if layout else None
         if s.deleted:  # while the slides were drawn
             raise ValueError(UNKNOWN_HANDLE)
         issues = s.finish(questions, unchecked=unchecked) + s.take_late_issues()
         says = [x for sl in s.w.slides for x in sl.says if x.text]
         starts = slide_starts(s.w)
+        # Prioritize slides with layout findings, then alike runs, then custom drawings, preserving slide order.
+        picked: set[str] = set()
+        for tier in (
+            [sid for sid in shots if reasons.get(sid, "") not in ("", "looks alike", "drawing")],
+            [sid for sid in shots if reasons.get(sid) == "looks alike"],
+            [sid for sid in shots if reasons.get(sid) == "drawing"],
+        ):
+            for sid in tier:
+                if len(picked) >= FINISH_SHOTS_MAX:
+                    break
+                picked.add(sid)
+        thumb_ids = [sl.id for sl in s.w.slides if sl.id in picked]
         return {
             "outline": [{"id": sl.id, "title": sl.title, "start_s": round(starts[sl.id], 1), "look": look(sl)} for sl in s.w.slides],
             "url": s.url,
@@ -181,7 +210,7 @@ class LocalService:
             "questions": s.w.questions,
             # Runs of slides that look alike, with a small picture of each when the check drew them.
             "alike": [{"slides": run, "look": look(next(x for x in s.w.slides if x.id == run[0]))} for run in runs],
-            "thumbs": [{"id": sid, "png": base64.b64encode(shots[sid]).decode()} for sid in want if sid in shots],
+            "thumbs": [{"id": sid, "reason": reasons.get(sid, ""), "png": base64.b64encode(shots[sid]).decode()} for sid in thumb_ids],
         }
 
     async def list(self, user=None) -> list[dict]:
@@ -235,9 +264,10 @@ class LocalService:
         unknown = [x for x in s.w.shares if x not in before and signs_in_as(self.store.hosted.identity, x) is False]
         return {"url": s.url, "shares": list(s.w.shares), "company": s.w.company, "unknown": unknown}
 
-    async def _check_layout(self, s, shoot: list[str] = (), shots: dict | None = None) -> tuple[str, str]:
+    async def _check_layout(self, s, shoot: list[str] = (), shots: dict | None = None, reasons: dict | None = None) -> tuple[str, str]:
         """Draw every slide fully revealed in headless Chromium, so the player's render and layout
-        checks report before the agent stops; pictures of the slides in `shoot` go into `shots`.
+        checks report before the agent stops; pictures of slides with layout findings, alike runs,
+        and custom drawings go into `shots` with their reason in `reasons`.
         Returns ('', '') when it ran, or the finding to raise and why: ('no_browser', reason) when
         the browser is not ready (still downloading, off or missing), ('not_checked', reason) when
         drawing failed."""
@@ -250,15 +280,30 @@ class LocalService:
         if not ends:
             return "", ""
         limit = self.store.hosted.limits.check_s if self.store.hosted else LAYOUT_CHECK_S
+        by_id = {sl.id: sl for sl in s.w.slides}
+        shoot_set = set(shoot)
 
         async def run() -> None:
             async with self._browser(), Capturer(**self._capture_target(s, limit), short=360) as c:
                 for i, sid in enumerate(list(ends)[:LAYOUT_CHECK_MAX]):
+                    before = len(await c.page.evaluate("window.__showntell.findings || []"))
                     await c.seek_slide(sid, measure=True)
                     if i == 0:  # the settled title slide: the poster for the gallery and link previews
                         (self.store.walk_dir(s.w.id) / "poster.png").write_bytes(await c.shot())
-                    if sid in shoot and shots is not None:
+                    findings_now = await c.page.evaluate("window.__showntell.findings || []")
+                    new_f = [f for f in findings_now[before:] if f.get("slide") == sid]
+                    sl = by_id.get(sid)
+                    reason = ""
+                    if new_f:
+                        reason = ", ".join(dict.fromkeys(f.get("code", "layout") for f in new_f))
+                    elif sid in shoot_set:
+                        reason = "looks alike"
+                    elif sl and sl.kind in ("svg", "reladraw"):
+                        reason = "drawing"
+                    if reason and shots is not None:
                         shots[sid] = await c.shot()
+                        if reasons is not None:
+                            reasons[sid] = reason
                 for f in await c.page.evaluate("window.__showntell.findings || []"):
                     s.report(f)
 
@@ -274,6 +319,37 @@ class LocalService:
         except Exception as e:  # a broken page or browser must not fail finish
             return "not_checked", f"the headless player failed: {str(e).splitlines()[0][:200]}"
         return "", ""
+
+    async def _check_slide_layout(self, s, sid: str) -> tuple[list[dict], dict | None]:
+        """Re-check one revised slide in headless Chromium and capture its thumbnail."""
+        import asyncio
+        import base64
+
+        from .capture import Capturer, CaptureUnavailable
+
+        ends = _end_times(s.w)
+        if sid not in ends:
+            return [], None
+        limit = min(15.0, self.store.hosted.limits.check_s if self.store.hosted else LAYOUT_CHECK_S)
+        found: list[dict] = []
+        png: bytes | None = None
+
+        async def run() -> None:
+            nonlocal png
+            async with self._browser(limit), Capturer(**self._capture_target(s, limit), short=360) as c:
+                await c.seek_slide(sid, measure=True)
+                png = await c.shot()
+                for f in await c.page.evaluate("window.__showntell.findings || []"):
+                    if f.get("slide") in ("", sid):
+                        found.append(f)
+                        s.report(f)
+
+        try:
+            await asyncio.wait_for(run(), limit)
+        except (CaptureUnavailable, TimeoutError, Exception):
+            return [], None
+        thumb = {"id": sid, "png": base64.b64encode(png).decode()} if png else None
+        return found, thumb
 
     def _browser(self, timeout: float | None = None):
         """Hosted: one of the server's few Chromium slots, held for the whole job; waits at most `timeout` s for it."""
@@ -523,6 +599,7 @@ PREVIEW_MAX = 12
 LAYOUT_CHECK_MAX = 60  # slides drawn by the finish-time layout check
 LAYOUT_CHECK_S = 25.0
 ALIKE_SHOTS_MAX = 6  # pictures of alike slides in the finish reply
+FINISH_SHOTS_MAX = 8  # total pictures (findings, alike runs, drawings) in the finish reply
 
 
 def _counts(s) -> dict:

@@ -46,11 +46,16 @@ export default {
       const g = diagramNodes(parts.svg).get(cue.id) || findInDiagram(parts.svg, cue.text || cue.id);
       if (!g) return help.wholeVisual();
       g.classList.add("active");
+      parts.svg?.classList.add("has-active");
       return { rects: [g.getBoundingClientRect()] };
     }
     if (cue.kind === "text" && cue.text && parts.svg) {
       const g = findInDiagram(parts.svg, cue.text);
-      if (g) { g.classList.add("active"); return { rects: [g.getBoundingClientRect()] }; }
+      if (g) {
+        g.classList.add("active");
+        if (g.matches("g.node")) parts.svg.classList.add("has-active");
+        return { rects: [g.getBoundingClientRect()] };
+      }
     }
     return undefined;
   },
@@ -208,20 +213,41 @@ export function sizeDiagram(svg, body) {
 
 // A flowchart whose direction fights the frame: a top-to-bottom chain that fills the height of a
 // wide slide but less than half its width, or the reverse. Other diagrams have no direction to change.
+// When flipping direction would not meaningfully enlarge the diagram (for example a short linear chain
+// that stays skinny in both directions), suggest pairing or wrapping instead of oscillating LR <-> TB.
 export function shapeMismatch(source, svg, body) {
   const dir = /^\s*(?:flowchart|graph)\s+(TB|TD|BT|LR|RL)\b/m.exec(source || "")?.[1];
   if (!dir || !svg) return "";
   const w = parseFloat(svg.getAttribute("width")), h = parseFloat(svg.getAttribute("height"));
   const bw = body.clientWidth, bh = body.clientHeight;
   if (!w || !h || !bw || !bh) return "";
+  const vb = svg.viewBox?.baseVal;
+  const vw = vb?.width || w, vh = vb?.height || h;
+  const kCur = Math.min(bw / vw, bh / vh);
+  const kFlip = Math.min(bw / vh, bh / vw);
+  const flipHelps = kFlip > kCur * 1.15;
   const down = dir === "TB" || dir === "TD" || dir === "BT";
   if (down && h >= bh - 2 && w < bw * 0.5) {
-    return `the top-to-bottom diagram fills the slide's height but only ${Math.round((100 * w) / bw)}% of its width, so it is drawn small.`
-      + " Use `flowchart LR`, or put it beside the code or takeaways with `.pair` or `.side`.";
+    const pct = Math.round((100 * w) / bw);
+    if (flipHelps) {
+      return `the top-to-bottom diagram fills the slide's height but only ${pct}% of its width, so it is drawn small.`
+        + " Use `flowchart LR`, or put it beside the code or takeaways with `.pair` or `.side`.";
+    }
+    if (w < bw * 0.3) {
+      return `the top-to-bottom diagram fills only ${pct}% of the slide's width, and flipping LR/TB leaves a linear chain just as narrow.`
+        + " Put it beside takeaways with `.side`, pair it with code using `.pair`, or group steps into rows with `reladraw` or Mermaid subgraphs.";
+    }
   }
   if (!down && w >= bw - 2 && h < bh * 0.5) {
-    return `the left-to-right diagram fills the slide's width but only ${Math.round((100 * h) / bh)}% of its height, so it is drawn small.`
-      + " Use `flowchart TB`, or wrap the chain into rows with subgraphs.";
+    const pct = Math.round((100 * h) / bh);
+    if (flipHelps) {
+      return `the left-to-right diagram fills the slide's width but only ${pct}% of its height, so it is drawn small.`
+        + " Use `flowchart TB`, or wrap the chain into rows with subgraphs.";
+    }
+    if (h < bh * 0.3) {
+      return `the left-to-right diagram fills only ${pct}% of the slide's height, and flipping LR/TB leaves a linear chain just as narrow.`
+        + " Put it beside takeaways with `.side`, pair it with code using `.pair`, or group steps into rows with `reladraw` or Mermaid subgraphs.";
+    }
   }
   return "";
 }

@@ -56,9 +56,16 @@ export const S = {
   holdSince: 0, // waiting for a slide to finish drawing before its narration starts
   playPressed: 0,
   seekingAudio: false,
+  audio, // active <audio> element (swaps with standby for seamless paragraph transitions)
+  standby: prefetch,
   cam: null, camMoving: false, zoomed: false, camShot: null, // the camera (camera.js): its plan for the slide, and where it is
   failedAudio: new Set(), // audio URLs that failed to load; played silently instead
 };
+
+export function setAudioRate(rate) {
+  S.audio.playbackRate = rate;
+  S.standby.playbackRate = rate;
+}
 
 export function scale() { return parseFloat(stage.dataset.scale) || 1; }
 export function currentSeg() { return S.TL.segs[S.pos.seg]; }

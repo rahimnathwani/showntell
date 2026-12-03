@@ -205,6 +205,8 @@ class Narrator:
         t0 = time.time()
         audio, tokens = self.backend.synth(job.spoken.text, job.voice, job.speed)
         compute = time.time() - t0
+        if self.backend.name != "fake":
+            audio, tokens = polish_audio(audio, tokens, SAMPLE_RATE)
         duration = len(audio) / SAMPLE_RATE
         words = timed_words(job.spoken, tokens)
         result = {
@@ -223,6 +225,71 @@ class Narrator:
         self.stats["compute_s"] += compute
         log.info("voiced %s: %.2fs audio in %.2fs", job.key[:8], duration, compute)
         return {**result, "compute": round(compute, 3)}
+
+
+def polish_audio(audio: np.ndarray, tokens: list[Token], sample_rate: int = SAMPLE_RATE) -> tuple[np.ndarray, list[Token]]:
+    """Trim dead leading/trailing silence, level speech RMS toward -18 dBFS under a soft-knee
+    ceiling (-1.5 dBFS), apply short edge fades, and shift token timestamps to match the trim."""
+    arr = np.asarray(audio, dtype=np.float32).reshape(-1)
+    if arr.size == 0 or float(np.max(np.abs(arr))) < 1e-5:
+        return arr, tokens
+
+    win = max(1, int(0.010 * sample_rate))
+    n_frames = len(arr) // win
+    if n_frames > 0:
+        frames = arr[: n_frames * win].reshape(n_frames, win)
+        rms = np.sqrt(np.mean(frames * frames, axis=1))
+        active = np.flatnonzero(rms > 0.0056)  # ~ -45 dBFS
+        if active.size > 0:
+            lead = int(0.040 * sample_rate)
+            tail = int(0.060 * sample_rate)
+            start = max(0, int(active[0]) * win - lead)
+            end = min(len(arr), (int(active[-1]) + 1) * win + tail)
+            if end > start:
+                arr = arr[start:end]
+                if start > 0 or end < len(audio):
+                    shift = start / sample_rate
+                    new_dur = len(arr) / sample_rate
+                    tokens = [
+                        Token(
+                            tk.text,
+                            max(0.0, min(new_dur, tk.start - shift)),
+                            max(0.0, min(new_dur, tk.end - shift)),
+                        )
+                        for tk in tokens
+                    ]
+
+    # Measure active speech RMS (above -40 dBFS) so pauses don't skew loudness gain.
+    n_frames2 = len(arr) // win
+    if n_frames2 > 0:
+        rms2 = np.sqrt(np.mean(arr[: n_frames2 * win].reshape(n_frames2, win) ** 2, axis=1))
+        speech_frames = rms2[rms2 > 0.01]
+        level = float(np.mean(speech_frames)) if speech_frames.size > 0 else float(np.sqrt(np.mean(arr * arr)))
+    else:
+        level = float(np.sqrt(np.mean(arr * arr)))
+    target_rms = 0.1259  # ~ -18 dBFS (~ -16 LUFS for spoken word)
+    gain = float(np.clip(target_rms / max(level, 1e-6), 0.5, 5.0))
+    arr = arr * gain
+
+    # Soft-knee limiter above 0.65 approaching ceiling 0.84 (~ -1.5 dBFS).
+    knee, ceil = 0.65, 0.84
+    mag = np.abs(arr)
+    over = mag > knee
+    if np.any(over):
+        head = ceil - knee
+        arr = arr.copy()
+        arr[over] = np.sign(arr[over]) * (knee + head * np.tanh((mag[over] - knee) / head))
+    else:
+        arr = arr.copy()
+
+    # Short half-cosine edge fades to avoid clicks at clip boundaries.
+    fin = min(int(0.005 * sample_rate), len(arr) // 4)
+    fout = min(int(0.010 * sample_rate), len(arr) // 4)
+    if fin > 0:
+        arr[:fin] *= 0.5 * (1.0 - np.cos(np.pi * np.arange(fin, dtype=np.float32) / fin))
+    if fout > 0:
+        arr[-fout:] *= 0.5 * (1.0 + np.cos(np.pi * np.arange(1, fout + 1, dtype=np.float32) / fout))
+    return arr, tokens
 
 
 def timed_words(spoken: Spoken, tokens: list[Token]) -> list[dict]:

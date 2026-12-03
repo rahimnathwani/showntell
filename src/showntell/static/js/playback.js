@@ -43,7 +43,7 @@ function advance(dt) {
   const seg = currentSeg();
   if (!seg) return stall(W.status === "finished" ? "end" : "writing");
   if (!seg.ready) {
-    audio.pause();
+    S.audio.pause();
     return stall("voicing");
   }
   if (S.range && now() >= S.range.end - 0.02) return endRange();
@@ -55,18 +55,29 @@ function advance(dt) {
   const hasAudio = say && say.audio && !seg.pause && !seg.error && !S.failedAudio.has(say.audio);
   if (hasAudio && S.pos.local < seg.dur) {
     const url = say.audio;
-    if (!audio.src.endsWith(url)) {
-      audio.src = url;
-      audio.playbackRate = S.rate;
+    if (!S.audio.src.endsWith(url)) {
+      if (S.standby.src.endsWith(url) && S.standby.readyState >= 2) {
+        S.audio.pause();
+        [S.audio, S.standby] = [S.standby, S.audio];
+        S.audio.playbackRate = S.rate;
+        S.audio.currentTime = S.pos.local > 0.02 ? S.pos.local : 0;
+        S.seekingAudio = false;
+        S.audio.play().catch(onBlocked);
+        prefetchNext();
+        return;
+      }
+      const el = S.audio;
+      el.src = url;
+      el.playbackRate = S.rate;
       S.seekingAudio = true;
-      audio.addEventListener("loadedmetadata", () => { audio.currentTime = S.pos.local; S.seekingAudio = false; }, { once: true });
-      audio.play().catch(onBlocked);
+      el.addEventListener("loadedmetadata", () => { if (el === S.audio) { el.currentTime = S.pos.local; S.seekingAudio = false; } }, { once: true });
+      el.play().catch(onBlocked);
       prefetchNext();
       return;
     }
     if (S.seekingAudio) return;
-    if (audio.paused && !audio.ended) audio.play().catch(onBlocked);
-    S.pos.local = audio.ended ? seg.dur : audio.currentTime;
+    if (S.audio.paused && !S.audio.ended) S.audio.play().catch(onBlocked);
+    S.pos.local = S.audio.ended ? seg.dur : S.audio.currentTime;
     return;
   }
   if (seg.error && say) report(`Narration on slide ${W.slides[seg.slide].id} could not be voiced: ${say.error || "unknown error"}`, "audio_error", W.slides[seg.slide].id);
@@ -114,7 +125,13 @@ function holdForSlide(seg) {
 function prefetchNext() {
   for (let i = S.pos.seg + 1; i < Math.min(S.TL.segs.length, S.pos.seg + 3); i++) {
     const s = sayOf(S.TL.segs[i]);
-    if (s?.audio) { if (!prefetch.src.endsWith(s.audio)) prefetch.src = s.audio; return; }
+    if (s?.audio) {
+      if (!S.standby.src.endsWith(s.audio)) {
+        S.standby.src = s.audio;
+        S.standby.load();
+      }
+      return;
+    }
   }
 }
 
@@ -185,7 +202,7 @@ export function play() {
 export function pause() {
   const was = S.playing;
   S.playing = false;
-  audio.pause();
+  S.audio.pause();
   setPlayIcon();
   if (was) emit("pause");
 }
@@ -235,11 +252,11 @@ export function seek(t) {
   S.ended = false;
   $("#end").hidden = true;
   const say = sayOf(TL.segs[i]);
-  if (say?.audio && audio.src.endsWith(say.audio) && S.pos.local < TL.segs[i].dur) {
-    audio.currentTime = S.pos.local;
+  if (say?.audio && S.audio.src.endsWith(say.audio) && S.pos.local < TL.segs[i].dur) {
+    S.audio.currentTime = S.pos.local;
   } else {
-    audio.pause();
-    audio.removeAttribute("src");
+    S.audio.pause();
+    S.audio.removeAttribute("src");
   }
   render(true);
   if (PRESENT) presenterSync();
@@ -257,22 +274,26 @@ export function seekSlide(delta) {
 
 // ------------------------------------------------------------------- audio events
 
-audio.addEventListener("playing", () => {
-  // Wall-clock start of each paragraph's audio, so recordings can line sound up with pictures.
-  const seg = currentSeg();
-  if (seg) metrics.starts.push({ key: seg.key, at: performance.timeOrigin + performance.now(), local: audio.currentTime });
-  if (S.playPressed && metrics.startDelay === null) {
-    metrics.startDelay = (performance.now() - S.playPressed) / 1000;
-    if (metrics.startDelay > 2) report(`The first narration took ${metrics.startDelay.toFixed(1)} s to start after play was pressed.`, "viewer_waited");
-  }
-});
-audio.addEventListener("error", () => {
-  // A missing or broken file: carry on silently with captions rather than stopping.
-  if (!audio.src) return;
-  const name = audio.src.split("/").pop();
-  const say = sayOf(currentSeg());
-  if (say?.audio) S.failedAudio.add(say.audio);
-  S.seekingAudio = false;
-  audio.removeAttribute("src");
-  report(`Audio failed to load: ${name}`, "audio_error", S.W.slides[currentSeg()?.slide]?.id || "");
-});
+for (const el of [audio, prefetch]) {
+  el.addEventListener("playing", () => {
+    if (el !== S.audio) return;
+    // Wall-clock start of each paragraph's audio, so recordings can line sound up with pictures.
+    const seg = currentSeg();
+    if (seg) metrics.starts.push({ key: seg.key, at: performance.timeOrigin + performance.now(), local: el.currentTime });
+    if (S.playPressed && metrics.startDelay === null) {
+      metrics.startDelay = (performance.now() - S.playPressed) / 1000;
+      if (metrics.startDelay > 2) report(`The first narration took ${metrics.startDelay.toFixed(1)} s to start after play was pressed.`, "viewer_waited");
+    }
+  });
+  el.addEventListener("error", () => {
+    if (el !== S.audio) return;
+    // A missing or broken file: carry on silently with captions rather than stopping.
+    if (!el.src) return;
+    const name = el.src.split("/").pop();
+    const say = sayOf(currentSeg());
+    if (say?.audio) S.failedAudio.add(say.audio);
+    S.seekingAudio = false;
+    el.removeAttribute("src");
+    report(`Audio failed to load: ${name}`, "audio_error", S.W.slides[currentSeg()?.slide]?.id || "");
+  });
+}

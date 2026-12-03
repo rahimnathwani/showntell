@@ -11,7 +11,7 @@
 //   render.js    drawing a slide, through the slide kinds in kinds/
 
 import { build, mmss, revealedAt, slideStart } from "./timeline.js";
-import { $, AUDIENCE, audio, body, currentSeg, emit, LIVE, now, params, PRESENT, report, S, sayOf, store } from "./state.js";
+import { $, AUDIENCE, body, currentSeg, emit, LIVE, now, params, PRESENT, report, S, sayOf, setAudioRate, store } from "./state.js";
 import { placeRange, play, seek, seekSlide, setRange, toggle } from "./playback.js";
 import { layoutStage, render } from "./view.js";
 import { renderChrome, setCaptions, setTranscript, showOverlay, stripMd } from "./chrome.js";
@@ -113,13 +113,13 @@ function showRate() {
   $("#speed").value = [...$("#speed").options].find((o) => parseFloat(o.value) === S.rate).value;
 }
 showRate();
-$("#speed").onchange = (e) => { S.rate = parseFloat(e.target.value) || 1; audio.playbackRate = S.rate; store.set("rate", S.rate); };
+$("#speed").onchange = (e) => { S.rate = parseFloat(e.target.value) || 1; setAudioRate(S.rate); store.set("rate", S.rate); };
 // The embedding page changed the element's `speed`: as a link's speed, held to range and not saved.
 window.addEventListener("message", (e) => {
   const m = e.data;
   if (!m || m.target !== "showntell" || e.source !== window.parent || m.type !== "speed" || !(m.rate > 0)) return;
   S.rate = Math.round(Math.min(3, Math.max(0.5, m.rate)) * 100) / 100;
-  audio.playbackRate = S.rate;
+  setAudioRate(S.rate);
   showRate();
 });
 $("#pause-after").checked = S.pauseAfterSlide;

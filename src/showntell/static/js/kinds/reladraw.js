@@ -95,6 +95,7 @@ export default {
       const g = parts.items.get(cue.id);
       if (!g) return help.wholeVisual();
       g.classList.add("active");
+      svg.classList.add("has-active");
       return { rects: [g.getBoundingClientRect()] };
     }
     if (cue.kind === "text" && cue.text) {

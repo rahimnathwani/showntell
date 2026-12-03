@@ -109,3 +109,66 @@ def test_a_stacked_diff_is_not_wrapped_smaller(daemon, browser):  # noqa: F811
     assert "stacked" in cls and "wrapped" not in cls, cls
     assert scale > 0.73, scale  # wrapped, it would read at 0.72
     page.close()
+
+
+def test_finish_attaches_finding_and_drawing_thumbs_and_revise_rechecks(daemon):  # noqa: F811
+    call = _rpc(daemon)
+    r = call("start", title="Verify", frame="landscape", voice="", speed=1.0, project_dir=str(ROOT))
+    long_code = "\n".join(f"x_{i} = {i}" for i in range(42))
+    svg = '<svg viewBox="0 0 1150 560"><g id="box"><rect x="100" y="100" width="200" height="100" fill="var(--panel)"/></g></svg>'
+    md = (
+        f"# Verify\n\nOpening words.\n\n"
+        f"## Tall code {{#tall}}\n\n```python\n{long_code}\n```\n\nIt [starts](#L1).\n\n"
+        f"## Picture {{#pic}}\n\n```svg\n{svg}\n```\n\nHere is [the box](#box).\n"
+    )
+    call("add", handle=r["handle"], markdown=md)
+    call("playable", handle=r["handle"], timeout=10)
+    f = call("finish", handle=r["handle"], questions=None)
+    thumbs = {t["id"]: t for t in f["thumbs"]}
+    assert "tall" in thumbs and "text_too_small" in thumbs["tall"]["reason"], thumbs
+    assert "pic" in thumbs and thumbs["pic"]["reason"] == "drawing", thumbs
+
+    rev = call(
+        "revise",
+        handle=r["handle"],
+        slide="tall",
+        markdown="## Short code {#tall}\n\n```python\nx_0 = 0\nx_1 = 1\n```\n\nNow it [fits](#L1).\n",
+    )
+    assert rev["layout_checked"] is True and rev["thumb"] and rev["thumb"]["id"] == "tall"
+    assert not rev["player_issues"], rev["player_issues"]
+
+
+def test_skinny_linear_chain_does_not_ping_pong_lr_tb(daemon):  # noqa: F811
+    call = _rpc(daemon)
+    r = call("start", title="Chain", frame="landscape", voice="", speed=1.0, project_dir=str(ROOT))
+    chain = " --> ".join(f"n{i}[Step {i} with longer label]" for i in range(6))
+    md = f"# Chain\n\nOpening.\n\n## Flow {{#flow}}\n\n```mermaid\nflowchart LR\n  {chain}\n```\n\nStarts at [one](#n0).\n"
+    call("add", handle=r["handle"], markdown=md)
+    call("playable", handle=r["handle"], timeout=10)
+    f = call("finish", handle=r["handle"], questions=None)
+    shape = [i for i in f["player_issues"] if i["code"] == "diagram_shape"]
+    if shape:
+        assert "flowchart TB" not in shape[0]["message"], shape[0]
+
+
+def test_code_focus_dimming_and_diagram_active_spotlight(daemon, browser):  # noqa: F811
+    md = (
+        "# Spot\n\nOpening.\n\n"
+        "## Code {#c}\n\n```python\na = 1\nb = 2\n```\n\nFocus on [the first](#L1).\n\n"
+        "## Flow {#f}\n\n```mermaid\nflowchart LR\n  a[One] --> b[Two]\n```\n\nLook at [one](#a).\n"
+    )
+    _, _, url, page = _open(daemon, browser, md)
+    t_code = _at(page, "c", 0, 0)
+    page.goto(f"{url}?at={t_code:.2f}")
+    page.wait_for_selector(".codebox.focusing .ln.hl")
+    page.wait_for_timeout(450)
+    op_other = page.evaluate("getComputedStyle(document.querySelector('.codebox.focusing .ln:not(.hl)')).opacity")
+    assert float(op_other) < 0.6, op_other
+
+    t_flow = _at(page, "f", 0, 0)
+    page.goto(f"{url}?at={t_flow:.2f}")
+    page.wait_for_selector(".diagram svg.has-active g.node.active")
+    page.wait_for_timeout(500)
+    op_node = page.evaluate("getComputedStyle(document.querySelector('.diagram svg.has-active g.node:not(.active)')).opacity")
+    assert float(op_node) < 0.7, op_node
+    page.close()
