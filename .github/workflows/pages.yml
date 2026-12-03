@@ -4,7 +4,7 @@ name: Gallery
 on:
   push:
     branches: [main]
-    paths: ["gallery/**"]
+    paths: ["gallery/**", "src/showntell/static/**"]
   workflow_dispatch:
 
 permissions:
@@ -24,6 +24,8 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
+      - name: Copy current player assets into gallery/static
+        run: python3 -c 'import shutil; shutil.copytree("src/showntell/static", "gallery/static", ignore=shutil.ignore_patterns("index.html", "player.html", "*.map"), dirs_exist_ok=True)'
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:

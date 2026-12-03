@@ -35,6 +35,8 @@ INSTALLS = (PLUGIN / ".mcp.json", ROOT / "README.md", ROOT / "src" / "showntell"
 # The GitHub Action is used by tag (`uses: rahimnathwani/showntell@vX.Y.Z`), so its docs name this release's.
 ACTION = re.compile(r"(rahimnathwani/showntell@v)\d[\w.]*()")
 ACTION_DOCS = (ROOT / "README.md", ROOT / "docs" / "github-action.md")
+# Pinned-version example in README.md (`showntell@X.Y.Z`, distinct from `showntell@latest`).
+PINNED_EXAMPLE = re.compile(r"(showntell@)\d[\w.]*()")
 # README.md is also the PyPI page, where a relative link or image leads nowhere.
 RELATIVE = re.compile(r"!?\[[^\]]*\]\((?![a-z]+:|#|path\))[^)\s]+\)")
 
@@ -96,6 +98,7 @@ def expected() -> dict[Path, str]:
     for path in ACTION_DOCS:
         text = files.get(path, path.read_text())
         files[path] = ACTION.sub(lambda m: m.group(1) + v + m.group(2), text)
+    files[ROOT / "README.md"] = PINNED_EXAMPLE.sub(lambda m: m.group(1) + v + m.group(2), files[ROOT / "README.md"])
     files[ROOT / "gemini-extension.json"] = gemini_manifest(v)
     files[ROOT / "GEMINI.md"] = gemini_context()
     return files

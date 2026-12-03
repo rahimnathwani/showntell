@@ -25,6 +25,9 @@ def shingles(text: str) -> set[str]:
 
 
 def main() -> int:
+    if len(sys.argv) < 2:
+        print(f"usage: {Path(sys.argv[0]).name} <reference-dir> [repo-dir]", file=sys.stderr)
+        return 2
     ref_root = Path(sys.argv[1]).expanduser()
     repo = Path(sys.argv[2]) if len(sys.argv) > 2 else Path(__file__).resolve().parents[1]
     ref: set[str] = set()

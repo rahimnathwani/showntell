@@ -26,4 +26,6 @@ node_modules/
 eval/results/
 tests/artifacts/
 .claude/worktrees/
+.reviews/
 eval/*.log
+gallery/static/

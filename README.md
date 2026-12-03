@@ -26,7 +26,7 @@ Every agent runs the same command, which starts showntell as a stdio MCP server:
 uvx showntell@latest mcp
 ```
 
-`@latest` checks PyPI for a new release each time the agent starts it (about a second); `showntell@0.2.7` pins a release instead. To start faster and offline, install it once with `uv tool install showntell` and use `showntell mcp`, then `uv tool upgrade showntell` to update. Pick your agent below, then ask it something like *"walk me through how a request gets retried in this codebase"*. The agent replies with a link; open it and press play.
+`@latest` checks PyPI for a new release each time the agent starts it (about a second); `showntell@0.2.8` pins a release instead. To start faster and offline, install it once with `uv tool install showntell` and use `showntell mcp`, then `uv tool upgrade showntell` to update. Pick your agent below, then ask it something like *"walk me through how a request gets retried in this codebase"*. The agent replies with a link; open it and press play.
 
 The first run downloads the voice model (about 330 MB on Apple silicon, 92 MB elsewhere) and a 12 MB English language model. The first walkthrough takes a few seconds longer while they load. After that, everything works offline.
 
@@ -244,12 +244,14 @@ After [the final attempt](#L55) the error goes back to the caller.
 
 | Visual | Markdown |
 |---|---|
-| **Code** | a fenced block, or `file=path lines=10-24` to read it from disk; `scroll` for long code; `step` blocks for code that evolves |
+| **Code** | a fenced block, or `file=path lines=10-24` to read it from disk; `scroll` for long code; `step` blocks for code that evolves; `trace` after code to step through values as it runs; cues point at lines or JSON/YAML/TOML keys |
 | **Diff** | `old` and `new` blocks, a unified `diff` block, or `diff file=path rev=HEAD~1` |
-| **Diagram** | a `mermaid` block, any diagram type |
+| **Diagram** | a `mermaid` block, any diagram type (`mermaid elk` for ELK layout on dense flowcharts) |
 | **Drawing** | an `svg` block, or `svg file=path` for an SVG from draw.io, Excalidraw or Inkscape; cues point at elements by id |
 | **draw.io diagram** | `drawio file=docs/arch.drawio`, drawn by the bundled draw.io viewer offline; cues point at cells by id or label |
 | **reladraw diagram** | a `reladraw` block: boxes placed relative to each other (`right of web`, `even with a`) and lines between them, drawn exactly as written in the slide's colors; cues point at nodes by name or text |
+| **Memory** | a `memory` block: variables, pointers, structs, arrays and stack frames; `memory step` versions keep objects still while arrows change |
+| **Function plot** | a `plot` block: curves of formulas, points, shaded areas and `plot step` versions that glide |
 | **Formula** | a `math` block or `$$ … $$`, rendered with KaTeX |
 | **Table** | a pipe table |
 | **List, steps, cards, timeline** | `-` or `1.` items; `.cards` on the heading for cards, `.timeline` for dated events |
@@ -301,7 +303,7 @@ The first export fetches the browser, about 100 MB, if the daemon has not alread
 | **Size** | `--max-mb 16` lowers the audio bitrate, then the picture to 720p, until the file fits, or fails |
 | **Checks** | the file's duration must match the timeline within 0.2 s, or the export fails |
 
-Needs [FFmpeg](https://ffmpeg.org/) on PATH and the `video` extra (Playwright). Without Playwright, folder exports still work and skip `poster.png`.
+Needs [FFmpeg](https://ffmpeg.org/) on PATH and Playwright's Chromium (fetched automatically on first need unless `SHOWNTELL_BROWSER=off`). Without the browser, folder exports still work and skip `poster.png`.
 
 ### In pull requests
 

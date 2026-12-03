@@ -50,8 +50,7 @@ runs:
         venv="$RUNNER_TEMP/showntell-venv"
         uv venv -q --python 3.12 "$venv"
         # The versions in this release's lockfile, the ones its tests ran against.
-        extra=(); [[ "$FORMAT" != html ]] && extra=(--extra video)
-        uv export -q --project "$SRC" --frozen --no-dev --no-hashes --no-emit-project "${extra[@]}" > "$RUNNER_TEMP/showntell-req.txt"
+        uv export -q --project "$SRC" --frozen --no-dev --no-hashes --no-emit-project > "$RUNNER_TEMP/showntell-req.txt"
         uv pip install -q --python "$venv/bin/python" -r "$RUNNER_TEMP/showntell-req.txt"
         uv pip install -q --python "$venv/bin/python" --no-deps "$SRC"
         echo "$venv/bin" >> "$GITHUB_PATH"
