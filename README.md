@@ -26,7 +26,7 @@ Every agent runs the same command, which starts showntell as a stdio MCP server:
 uvx showntell@latest mcp
 ```
 
-`@latest` checks PyPI for a new release each time the agent starts it (about a second); `showntell@0.2.8` pins a release instead. To start faster and offline, install it once with `uv tool install showntell` and use `showntell mcp`, then `uv tool upgrade showntell` to update. Pick your agent below, then ask it something like *"walk me through how a request gets retried in this codebase"*. The agent replies with a link; open it and press play.
+`@latest` checks PyPI for a new release each time the agent starts it (about a second); `showntell@0.2.9` pins a release instead. To start faster and offline, install it once with `uv tool install showntell` and use `showntell mcp`, then `uv tool upgrade showntell` to update. Pick your agent below, then ask it something like *"walk me through how a request gets retried in this codebase"*. The agent replies with a link; open it and press play.
 
 The first run downloads the voice model (about 330 MB on Apple silicon, 92 MB elsewhere) and a 12 MB English language model. The first walkthrough takes a few seconds longer while they load. After that, everything works offline.
 
@@ -310,7 +310,7 @@ Needs [FFmpeg](https://ffmpeg.org/) on PATH and Playwright's Chromium (fetched a
 The repository is also a GitHub Action: it voices a walkthrough's Markdown on the runner, with no API key, and posts the outline, the transcript and a download link on the pull request. See [docs/github-action.md](https://github.com/rahimnathwani/showntell/blob/main/docs/github-action.md).
 
 ```yaml
-- uses: rahimnathwani/showntell@v0.2.8
+- uses: rahimnathwani/showntell@v0.2.9
   with:
     markdown: .showntell/pr.md
 ```

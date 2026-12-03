@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.9 (2026-12-03)
+
+- **Visual check loop:** `finish_walkthrough` attaches rendered slide thumbnails (up to 8, prioritized by layout findings, similar visuals, and diagrams/drawings) with short reasons so the authoring model can inspect and fix layouts before finishing; `revise_slide` re-checks the revised slide in headless Chromium, clears stale player issues, and returns an updated thumbnail when a problem remains.
+- **Mermaid shape check:** skinny linear flowcharts no longer bounce back and forth between `LR` and `TB` suggestions (`diagram_shape` skips flipping when the alternate orientation would also be too skinny).
+- **Player and MP4 visual polish:** subtle surface borders, depth shadows, ambient stage vignette, refined typography/code/diff/table/stat/terminal/diagram/chart/reladraw styling, dimmed non-focused code lines, active diagram node spotlighting, smoother spring pointer easing, and sharper MP4 frames (PNG capture at CRF 19).
+- **Progressive disclosure and syntax recovery:** new read-only `slide_kind_help` MCP tool returns exact syntax and examples on demand for any visual kind (`mermaid`, `reladraw`, `memory`, `plot`, `chart`, `trace`, `table`, `code`, `diff`, `terminal`, `cards`, `stats`, `math`, `figure`, `pair`), keeping `add_slides` concise; local walkthroughs load optional per-user defaults from `preferences.md`; malformed visual blocks include a targeted syntax hint in `block_error`.
+- **Narration audio and seamless transitions:** live spoken slides are leveled to a consistent target loudness with silence trimming, de-clicking fades, and soft peak limiting (`polish_audio`); the player swaps between two `<audio>` elements to eliminate transition gaps/clicks between slides.
+- **Per-slide voice and speed:** headings accept `{voice=...}` and `{speed=...}` (including `{voice=contrast}` for an automatic contrasting voice) to vary delivery on selected slides.
+- **Eval and gallery tooling:** `scripts/eval.py` records residual layout findings, final per-slide player issues, and `slide_kind_help` calls; CI deploys the gallery's static player assets alongside examples.
+
 ## 0.2.8 (2026-11-20)
 
 - **Memory pictures:** a ```` ```memory ```` block draws variables, call frames, objects, arrays and the pointers between them (`head -> n1`, `n1: Node {val: 1, next -> n2}`, `arr: [1, 3, 7]`, `lo -> arr.0` as a marker under the cell). The builder lays it out (columns by distance from the variables, or `memory TB` rows for a tree) and arrows go around boxes in their way. `memory step` versions keep every object where the first version put it, so reversing a list moves arrows, not nodes; changed values glow and objects nothing points at dim. Cues point at variables, objects, fields (`#n1.next`), cells (`#arr[2]`) and frame variables (`#fact-2.n`). `next: b` (text where a pointer was meant), unknown targets and other slips come back as `block_error` with the fix.
