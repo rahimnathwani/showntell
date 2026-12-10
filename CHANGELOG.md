@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.11 (2026-12-10)
+
+- **Python core modularization & type safety:** added static type checking (`ty check src/showntell`) to dev dependencies and CI, expanded `ruff` lint checks, parameterized container fields and domain exceptions in `model.py`, and resolved type diagnostics across the codebase.
+- **Pure cue & validation pipelines:** extracted shared timeline calculations into `timeline.py`, moved browser hint constants to `browser.py`, and rewrote `cues.py` and `checks.py` as pure functions without `Builder` mixin inheritance or temporary slide mutation.
+- **Focused server, store, and pronunciation modules:** split `server.py` into `copy.py`, `web.py`, `mcp_tools.py`, and a compatibility facade; extracted Markdown source surgery into `source_edit.py` and bounded `Store.sessions` cache size (`MAX_CACHED_SESSIONS = 64`); and split `pronounce.py` into the `showntell.pronounce` package (`phonemes.py`, `guess.py`, `code.py`, `prose.py`, `__init__.py`).
+
 ## 0.2.10 (2026-12-10)
 
 - **Idle-exiting speech worker subprocess:** the daemon now runs Kokoro (ONNX or MLX), spaCy, and misaki in a child worker process (`showntell.speech.worker`) that exits after 5 minutes of inactivity, returning ~600 MB–1.1 GB of model and allocator heap memory to the OS while keeping `localhost:4747` links playable (~100–120 MB idle). The worker respawns on demand (and pre-warms when `start_walkthrough` is called), isolates stdout from library output, forwards model download/load progress, recovers from crashes, and exits automatically if the parent daemon dies.
