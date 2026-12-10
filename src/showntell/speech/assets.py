@@ -31,7 +31,7 @@ class Status:
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self.state = "starting"  # starting, downloading, loading, ready, error
+        self.state = "starting"  # starting, downloading, loading, ready, idle, error
         self.detail = ""
         self.fraction = 0.0
 

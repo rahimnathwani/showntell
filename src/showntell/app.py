@@ -18,7 +18,7 @@ from . import browser, daemon
 from .config import Config
 from .server import add_routes, create_mcp
 from .service import LocalService
-from .speech import Narrator, Status, make_backend
+from .speech import Narrator, Status, WorkerBackend, make_backend
 from .store import Store
 
 log = logging.getLogger("showntell")
@@ -161,7 +161,8 @@ def serve(cfg: Config) -> None:
         log.info("port %d is taken; using %d", cfg.port, port)
         cfg.port = port
     status = Status()
-    narrator = Narrator(make_backend(cfg.speech, cfg.data_dir, status), cfg.audio_dir, status)
+    backend = make_backend(cfg.speech, cfg.data_dir, status) if cfg.speech == "fake" else WorkerBackend(cfg.speech, cfg.data_dir, status)
+    narrator = Narrator(backend, cfg.audio_dir, status, idle_s=cfg.speech_idle)
     narrator.lexicon = load_lexicon(cfg)
     narrator.start()
     if not cfg.hosted:  # a hosted image ships its browser; the server never downloads one
@@ -191,6 +192,7 @@ def serve(cfg: Config) -> None:
             close_streams()
 
     def cleanup() -> None:
+        narrator.close()
         daemon.clear_lock(cfg)
         for s in list(store.sessions.values()):
             s.save_now()

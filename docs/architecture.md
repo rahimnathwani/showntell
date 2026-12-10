@@ -1,6 +1,6 @@
 # Architecture
 
-showntell is one Python package and one static web player. A long-lived daemon owns the voice model and the walkthroughs; MCP clients reach it either directly over HTTP or through a small stdio shim.
+showntell is one Python package and one static web player. A long-lived daemon owns the walkthroughs and web server, while the voice model runs in a child speech worker process that exits after idle inactivity to return model RAM to the OS and respawns on demand; MCP clients reach the daemon either directly over HTTP or through a small stdio shim.
 
 ```mermaid
 graph TB
@@ -31,7 +31,7 @@ graph TB
 1. **Shim:** `showntell mcp` reads `daemon.json` in the data folder. If no daemon of the same version is healthy, it starts `showntell serve` in the background and waits for `/health`. Its MCP tools forward to the daemon's RPC route with the token from the lockfile.
 2. **Service:** `LocalService` implements the tools. The MCP layer (`server.py`) formats replies, waits for the opening audio with progress notifications, and attaches the guide to the first playable reply.
 3. **Builder:** `format.Parser` turns each chunk into blocks; the chunk end closes open blocks except fences. `build.Builder` turns blocks into slides, reads code from disk or git (`sources.py`), resolves and infers cues, and records problems (see **Builder** below).
-4. **Narrator:** every narration paragraph becomes a speech job. `pronounce.speakable` rewrites code and units into speakable text with a character map back to the display text; the job key is a hash of model, voice, speed and spoken text. One worker thread voices jobs in order of their position in their walkthrough.
+4. **Narrator:** every narration paragraph becomes a speech job. `pronounce.speakable` rewrites code and units into speakable text with a character map back to the display text; the job key is a hash of model, voice, speed and spoken text. One worker thread voices jobs in order of their position in their walkthrough through `WorkerBackend` (a child process running `showntell.speech.worker` that exits after `SHOWNTELL_SPEECH_IDLE` seconds idle and respawns on `start_walkthrough` or the next queued job).
 5. **Events:** each change marks slides as changed; the SSE route coalesces changes for 50 ms and sends only the changed slides plus the slide order.
 
 ## Builder

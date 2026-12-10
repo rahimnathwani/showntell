@@ -191,7 +191,7 @@ I can't open links on your machine, so you'll send me walkthroughs as MP4 files.
 
 ### Good to know
 
-- **One shared daemon:** the first `showntell mcp` starts a background daemon, and later ones reuse it. The voice model stays loaded and every agent shares one port. A newer copy of showntell replaces an idle daemon running older code; an older copy uses the newer daemon as it is. `showntell stop` stops it, and the next client starts its own.
+- **One shared daemon:** the first `showntell mcp` starts a background daemon, and later ones reuse it. Every agent shares one port and existing links stay playable; the voice model runs in a worker process that exits after 5 minutes idle to return its memory to the OS and reloads when needed (`SHOWNTELL_SPEECH_IDLE`). A newer copy of showntell replaces an idle daemon running older code; an older copy uses the newer daemon as it is. `showntell stop` stops it, and the next client starts its own.
 - **Checking the setup:** `uvx showntell@latest doctor` checks the models, speech speed, port and daemon.
 - **Your walkthroughs:** http://localhost:4747/ lists them. They and their audio stay until you delete them, or run `showntell prune --older-than 60d`. The daemon log is `~/.local/share/showntell/daemon.log`, kept under 5 MB with the part before in `daemon.log.1`.
 - **Faster mornings on a Mac:** `uvx showntell@latest autostart on` starts the daemon at login, so even the first walkthrough of the day comes back as fast as the rest.
@@ -349,6 +349,7 @@ Environment variables, also listed in [.env.example](https://github.com/rahimnat
 | **`SHOWNTELL_DATA`** | `~/.local/share/showntell` | walkthroughs, audio cache, models, lockfile and log |
 | **`SHOWNTELL_VOICE`** | `af_heart` | default voice; any English Kokoro voice, such as `am_michael` or `bf_emma`, or a description such as `British male` |
 | **`SHOWNTELL_SPEECH`** | `auto` | `mlx` on Apple silicon (`onnx` if MLX fails to load), `onnx` elsewhere, or `fake` for tests |
+| **`SHOWNTELL_SPEECH_IDLE`** | `300` | seconds idle before the speech worker exits to free RAM; `0` keeps the voice model loaded |
 | **`SHOWNTELL_PUBLIC_URL`** | | base URL for links when viewing from another device, such as a Tailscale name; links then carry an access token |
 | **`SHOWNTELL_ONNX_MODEL`** | `model_quantized` | ONNX variant; `model` (fp32) can be faster on CPUs without AVX2 |
 | **`SHOWNTELL_THREADS`** | up to 6 | CPU threads for ONNX speech |

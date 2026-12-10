@@ -64,12 +64,30 @@ class FairQueue:
             self._n += 1
             self._cv.notify()
 
-    def get(self, block: bool = True) -> tuple:
+    def notify(self) -> None:
         with self._cv:
+            self._cv.notify_all()
+
+    def get(
+        self,
+        block: bool = True,
+        timeout: float | None = None,
+        interrupt: Callable[[], bool] | None = None,
+    ) -> tuple:
+        with self._cv:
+            deadline = None if timeout is None else time.monotonic() + timeout
             while not self._n:
                 if not block:
                     raise queue.Empty
-                self._cv.wait()
+                if interrupt and interrupt():
+                    raise queue.Empty
+                if deadline is not None:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise queue.Empty
+                    self._cv.wait(remaining)
+                else:
+                    self._cv.wait()
             user = self._turns.popleft()
             heap = self._heaps[user]
             item = heapq.heappop(heap)
@@ -88,7 +106,7 @@ class FairQueue:
 
 
 class Narrator:
-    def __init__(self, backend: Backend, cache_dir: Path, status: Status | None = None) -> None:
+    def __init__(self, backend: Backend, cache_dir: Path, status: Status | None = None, idle_s: float = 0.0) -> None:
         self.backend = backend
         self.cache_dir = cache_dir
         self.status = status or Status()
@@ -99,6 +117,10 @@ class Narrator:
         self._ready = threading.Event()
         self.load_error: str | None = None
         self._load_at = 0.0  # when loading was last tried
+        self._idle_s = max(0.0, float(idle_s))
+        self._unloaded = False
+        self._wake_requested = False
+        self._closed = False
         self.stats = {"jobs": 0, "audio_s": 0.0, "compute_s": 0.0, "cache_hits": 0}
         self.lexicon: dict[str, str] = {}
         self._thread = threading.Thread(target=self._run, name="speech", daemon=True)
@@ -107,6 +129,20 @@ class Narrator:
 
     def start(self) -> None:
         self._thread.start()
+
+    def wake(self) -> None:
+        """Ensure an idle speech worker reloads and reset the idle countdown."""
+        if not self._closed:
+            self._wake_requested = True
+            self._q.notify()
+
+    def close(self) -> None:
+        """Stop the worker thread and any child process it owns (idempotent)."""
+        self._closed = True
+        self._q.notify()
+        close_fn = getattr(self.backend, "close", None)
+        if close_fn is not None:
+            close_fn()
 
     @property
     def ready(self) -> bool:
@@ -176,14 +212,61 @@ class Narrator:
             self.load_error = f"{type(e).__name__}: {e}"
             self.status.set("error", self.load_error)
 
+    def _reload(self) -> None:
+        t0 = time.time()
+        self._load_at = t0
+        try:
+            self.status.set("loading")
+            self.backend.load()
+            if self._q.qsize() == 0:
+                self.backend.synth("Ready.", "af_heart", 1.0)
+            self._unloaded = False
+            self.load_error = None
+            self.status.set("ready")
+            log.info("speech ready (%s) in %.1fs", self.backend.name, time.time() - t0)
+        except Exception as e:
+            log.exception("speech backend failed to load")
+            self._unloaded = False
+            self.load_error = f"{type(e).__name__}: {e}"
+            self.status.set("error", self.load_error)
+
     def _run(self) -> None:
         try:
-            self._load()
+            if not self._closed:
+                self._load()
         finally:
             self._ready.set()
-        while True:
-            _, _, job = self._q.get()
-            if self.load_error and time.time() - self._load_at >= RELOAD_AFTER_S:
+        unload_fn = getattr(self.backend, "unload", None)
+        while not self._closed:
+            can_idle = unload_fn is not None and self._idle_s > 0 and not self._unloaded and not self.load_error
+            try:
+                _, _, job = self._q.get(
+                    timeout=self._idle_s if can_idle else None,
+                    interrupt=lambda: self._closed or self._wake_requested,
+                )
+            except queue.Empty:
+                if self._closed:
+                    break
+                if self._wake_requested:
+                    self._wake_requested = False
+                    if self._unloaded:
+                        self._reload()
+                    continue
+                if can_idle:
+                    try:
+                        unload_fn()
+                    except Exception:
+                        log.exception("speech worker unload failed")
+                    self._unloaded = True
+                    self.status.set("idle")
+                    log.info("speech worker stopped after %.0fs idle", self._idle_s)
+                continue
+            self._wake_requested = False
+            if self._closed:
+                break
+            if self._unloaded:
+                self._reload()
+            elif self.load_error and time.time() - self._load_at >= RELOAD_AFTER_S:
                 self._load()  # a failed download or a race with another process may since have cleared
             if self.load_error:
                 result = {"status": "error", "error": self.load_error}

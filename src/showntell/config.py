@@ -43,6 +43,7 @@ class Config:
     data_dir: Path = field(default_factory=lambda: Path(_env("DATA", str(Path.home() / ".local/share/showntell"))).expanduser())
     voice: str = field(default_factory=lambda: _env("VOICE", "af_heart"))
     speech: str = field(default_factory=lambda: _env("SPEECH", "auto"))  # auto, mlx, onnx, fake
+    speech_idle: float = field(default_factory=lambda: _num("SPEECH_IDLE", 300))  # seconds idle before speech worker exits; 0 keeps it
     public_url: str = field(default_factory=lambda: _env("PUBLIC_URL", ""))
     open_browser: bool = field(default_factory=lambda: _env("OPEN") == "1")
     access_token: str = field(default_factory=lambda: _env("ACCESS_TOKEN", ""))

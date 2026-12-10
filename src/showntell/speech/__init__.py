@@ -31,4 +31,12 @@ def make_backend(kind: str, data_dir: Path, status: Status) -> Backend:
     raise ValueError(f"unknown speech backend {kind!r}; use auto, mlx, onnx or fake")
 
 
-__all__ = ["DEFAULT_VOICE", "SAMPLE_RATE", "VOICES", "Backend", "Narrator", "Status", "make_backend"]
+__all__ = ["DEFAULT_VOICE", "SAMPLE_RATE", "VOICES", "Backend", "Narrator", "Status", "WorkerBackend", "make_backend"]
+
+
+def __getattr__(name: str):
+    if name == "WorkerBackend":
+        from .worker import WorkerBackend
+
+        return WorkerBackend
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
