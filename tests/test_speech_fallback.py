@@ -43,7 +43,7 @@ def test_when_both_fail_the_error_names_both():
     def onnx():
         raise RuntimeError("no onnxruntime")
 
-    with pytest.raises(RuntimeError, match="MLX failed.*load_model.*ONNX.*no onnxruntime"):
+    with pytest.raises(RuntimeError, match=r"MLX failed.*load_model.*ONNX.*no onnxruntime"):
         fallback.Fallback(Broken("load"), onnx).load()
 
 

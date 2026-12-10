@@ -22,10 +22,11 @@ def parse_stat(body: str, attrs: dict) -> tuple[dict, list[str]]:
             continue
         label, value = (x.strip() for x in line.split(":", 1))
         parts = [x.strip() for x in re.split(r"\s*(?:->|→)\s*", value)]
-        nums = [_value(x) for x in parts]
-        if not 1 <= len(parts) <= 2 or any(n is None for n in nums):
+        parsed = [_value(x) for x in parts]
+        if not 1 <= len(parts) <= 2 or any(n is None for n in parsed):
             problems.append(f"stat `{label}` needs a number, or `before -> after`")
             continue
+        nums = [n for n in parsed if n is not None]
         it = {
             "id": slug(label),
             "label": label,

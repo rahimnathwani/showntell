@@ -18,8 +18,9 @@ import http.server
 import json
 import logging
 import threading
-from collections.abc import Iterator, Sequence
+from collections.abc import Generator, Sequence
 from pathlib import Path
+from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from .model import FRAMES
@@ -29,7 +30,7 @@ log = logging.getLogger("showntell.capture")
 
 def install_hint() -> str:
     """How the browser gets here, with the command that fetches it now, pinned to this release."""
-    from .doctor import BROWSER_HINT
+    from .browser import BROWSER_HINT
 
     return BROWSER_HINT
 
@@ -67,7 +68,7 @@ def output_size(frame: str, short: int = 1080) -> tuple[int, int]:
 
 
 class _Quiet(http.server.SimpleHTTPRequestHandler):
-    def log_message(self, *args) -> None:
+    def log_message(self, format: str, *args: Any) -> None:
         pass
 
 
@@ -77,7 +78,7 @@ class _Server(http.server.ThreadingHTTPServer):
 
 
 @contextlib.contextmanager
-def serve_folder(folder: Path) -> Iterator[str]:
+def serve_folder(folder: Path) -> Generator[str]:
     """Serve a static export on a free loopback port for as long as the block runs; yields its URL.
     Module scripts do not load from file:// URLs, so the browser needs HTTP."""
     handler = functools.partial(_Quiet, directory=str(folder))
@@ -92,7 +93,7 @@ def serve_folder(folder: Path) -> Iterator[str]:
 
 
 @contextlib.contextmanager
-def player_url(source: str | Path) -> Iterator[str]:
+def player_url(source: str | Path) -> Generator[str]:
     """A player URL for a link or an exported folder (served while the block runs)."""
     s = str(source)
     if s.startswith(("http://", "https://")):
@@ -193,15 +194,18 @@ class Capturer:
     async def seek(self, t: float, measure: bool = False) -> str:
         """Bring the player to time t; returns a key that repeats while the picture stays the same.
         `measure` also waits for the player's layout checks on the slide at t."""
+        assert self.page is not None
         return await self.page.evaluate("([t, m]) => window.__showntell.seek(t, { measure: m })", [t, measure])
 
     async def seek_slide(self, slide_id: str, measure: bool = False) -> tuple[str, float] | None:
         """Bring the player to the moment a slide shows alone with everything revealed, worked out
         on the page's own timeline; (key, time), or None for a slide it does not have."""
+        assert self.page is not None
         r = await self.page.evaluate("([id, m]) => window.__showntell.seekSlide(id, { measure: m })", [slide_id, measure])
         return (r[0], float(r[1])) if r else None
 
     async def shot(self) -> bytes:
+        assert self.page is not None
         if self.image == "jpeg":
             return await self.page.screenshot(type="jpeg", quality=92)
         return await self.page.screenshot(type="png")
@@ -211,6 +215,7 @@ class Capturer:
         return key, await self.shot()
 
     async def errors(self) -> list[str]:
+        assert self.page is not None
         return await self.page.evaluate("window.__showntell.renderErrors || []")
 
 

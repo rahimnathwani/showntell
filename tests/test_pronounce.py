@@ -6,6 +6,7 @@ returns them, and run through the narrator's real `timed_words`.
 
 from __future__ import annotations
 
+import itertools
 import re
 import time
 
@@ -91,7 +92,7 @@ def test_every_caption_word_lands_inside_the_display(src):
     assert words
     for w in words:
         assert 0 <= w["c0"] < w["c1"] <= len(display), w
-    for prev, cur in zip(words, words[1:], strict=False):
+    for prev, cur in itertools.pairwise(words):
         assert prev["c1"] <= cur["c0"] and prev["s"] <= cur["s"]
     # every display word is reached by some caption word
     for m in re.finditer(r"\w+", display):

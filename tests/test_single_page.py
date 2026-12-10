@@ -56,7 +56,7 @@ def test_libraries_follow_the_slide_kinds():
 
 
 def test_a_changed_template_is_caught():
-    with pytest.raises(RuntimeError, match="player.html changed"):
+    with pytest.raises(RuntimeError, match=r"player.html changed"):
         _swap("<html></html>", "<script>", "x")
 
 

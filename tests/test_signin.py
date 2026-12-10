@@ -866,11 +866,10 @@ def sdk_client(srv, user_browser, storage: Memory, metadata_url: str | None = No
 
 async def test_full_mcp_flow_with_dynamic_registration(srv):
     storage = Memory()
-    async with browser(srv, GENERIC) as b:
-        async with sdk_client(srv, b, storage) as client:
-            r = await client.call_tool("start_walkthrough", {"title": "Signed in"})
-            assert not r.is_error, r.content
-            rows = (await client.call_tool("list_walkthroughs", {})).structured_content["walkthroughs"]
+    async with browser(srv, GENERIC) as b, sdk_client(srv, b, storage) as client:
+        r = await client.call_tool("start_walkthrough", {"title": "Signed in"})
+        assert not r.is_error, r.content
+        rows = (await client.call_tool("list_walkthroughs", {})).structured_content["walkthroughs"]
     assert [(x["title"], x["role"]) for x in rows] == [("Signed in", "yours")]
     s = srv.store.get(rows[0]["id"])
     assert s.w.owner == {"iss": srv.fake.issuer, "sub": "o-1", "email": "ann@example.com"}
@@ -896,15 +895,19 @@ async def test_full_mcp_flow_with_a_client_metadata_document(tmp_path, narrator)
 
 
 async def test_two_signed_in_users_see_only_their_own(srv):
-    async with browser(srv, GENERIC) as ann_b, browser(srv, {**GENERIC, "sub": "o-2", "email": "bob@example.com"}) as bob_b:
-        async with sdk_client(srv, ann_b, Memory()) as ann, sdk_client(srv, bob_b, Memory()) as bob:
-            handle = (await ann.call_tool("start_walkthrough", {"title": "Ann's"})).structured_content["handle"]
-            r = await bob.call_tool("add_slides", {"handle": handle, "markdown": "# x\n\nHello.\n"})
-            assert r.is_error and "unknown handle" in json.dumps([c.model_dump() for c in r.content])
-            wid = handle.split(".")[0]
-            assert (await bob_b.get(f"/w/{wid}/data.json")).status_code == 404
-            await ann.call_tool("share_walkthrough", {"handle": handle, "add": ["bob@example.com"]})
-            assert (await bob_b.get(f"/w/{wid}/data.json")).status_code == 200
+    async with (
+        browser(srv, GENERIC) as ann_b,
+        browser(srv, {**GENERIC, "sub": "o-2", "email": "bob@example.com"}) as bob_b,
+        sdk_client(srv, ann_b, Memory()) as ann,
+        sdk_client(srv, bob_b, Memory()) as bob,
+    ):
+        handle = (await ann.call_tool("start_walkthrough", {"title": "Ann's"})).structured_content["handle"]
+        r = await bob.call_tool("add_slides", {"handle": handle, "markdown": "# x\n\nHello.\n"})
+        assert r.is_error and "unknown handle" in json.dumps([c.model_dump() for c in r.content])
+        wid = handle.split(".")[0]
+        assert (await bob_b.get(f"/w/{wid}/data.json")).status_code == 404
+        await ann.call_tool("share_walkthrough", {"handle": handle, "add": ["bob@example.com"]})
+        assert (await bob_b.get(f"/w/{wid}/data.json")).status_code == 200
 
 
 def test_entra_issuer_and_tenant():

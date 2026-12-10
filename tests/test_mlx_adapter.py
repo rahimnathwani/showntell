@@ -8,6 +8,7 @@ the spaCy model cached.
 
 from __future__ import annotations
 
+import itertools
 import platform
 import sys
 from pathlib import Path
@@ -86,7 +87,7 @@ def test_synth_returns_audio_and_tokens_with_increasing_start_times(backend):
     words = [t for t in tokens if any(c.isalnum() for c in t.text)]
     assert len(words) >= 8, [t.text for t in tokens]
     starts = [t.start for t in words]
-    assert all(b > a for a, b in zip(starts, starts[1:], strict=False)), starts
+    assert all(b > a for a, b in itertools.pairwise(starts)), starts
     assert all(t.end >= t.start for t in tokens) and tokens[-1].end <= duration + 0.1
     assert words[0].text.lower() == "the"
 
@@ -103,7 +104,7 @@ def test_a_word_misaki_cannot_say_does_not_shift_the_rest(backend):
     _, tokens = backend.synth("Say zxqvbn now, then stop.", "af_heart", 1.0)
     assert [t.text for t in tokens] == ["Say", "now", "then", "stop"]  # the unknown word is skipped
     starts = [t.start for t in tokens]
-    assert all(b > a for a, b in zip(starts, starts[1:], strict=False)), starts
+    assert all(b > a for a, b in itertools.pairwise(starts)), starts
 
 
 def test_freed_gpu_buffers_are_given_back_after_each_chunk(backend):

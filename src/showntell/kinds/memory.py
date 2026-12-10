@@ -20,6 +20,7 @@ that points at it, and an object nothing points at any more stays where it was, 
 
 from __future__ import annotations
 
+import itertools
 import re
 
 from .base import Kind
@@ -386,7 +387,7 @@ def _place_tree(v: dict, x0: float, placed: dict[str, tuple[float, float]]) -> N
     order_of = {o["id"]: i for i, o in enumerate(v["objects"])}
     pointed = {var["ptr"] for var in v["vars"] if var.get("ptr") in objs}
     pointed |= {var["cell"][0] for var in v["vars"] if var.get("cell") and var["cell"][0] in objs}
-    roots = sorted(pointed, key=order_of.get) + [o["id"] for o in v["objects"]]
+    roots = sorted(pointed, key=lambda oid: order_of[oid]) + [o["id"] for o in v["objects"]]
     seen: set[str] = set()
     tb = v["dir"] == "TB"
     hole = 3 * CH + 2 * PAD
@@ -610,7 +611,7 @@ def join_steps(vis: dict) -> list[str]:
         problems.append("every `memory step` version uses the first one's direction (LR or TB)")
         steps[-1]["dir"] = steps[0]["dir"]
     _layout(steps)
-    for prev, cur in zip(steps, steps[1:], strict=False):
+    for prev, cur in itertools.pairwise(steps):
         before = {
             p["id"]: (p["text"], p.get("ptr"), p.get("cell")) for p in prev["vars"] + [s for o in prev["objects"] for s in o["slots"]]
         }

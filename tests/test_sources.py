@@ -150,7 +150,7 @@ def test_split_unified_keeps_removed_sql_comment():
 
 def test_change_region_adds_context_on_both_sides():
     old = [f"l{i}" for i in range(1, 21)]
-    new = old[:9] + ["NEW"] + old[10:]
+    new = [*old[:9], "NEW", *old[10:]]
     assert sources.change_region(old, new, 3) == ((7, 13), (7, 13))
 
 
@@ -231,7 +231,7 @@ def test_git_diff_lines_maps_new_range_to_old_side(repo):
     repo.write("a.py", TEN)
     repo.commit("one")
     lines = TEN.splitlines(keepends=True)
-    repo.write("a.py", "".join(lines[:3] + ["inserted 1\n", "inserted 2\n"] + lines[3:]))
+    repo.write("a.py", "".join([*lines[:3], "inserted 1\n", "inserted 2\n", *lines[3:]]))
     d = sources.git_diff(repo.root, "a.py", "HEAD", "5-8")
     assert d.new.start == 5 and d.new.code.splitlines() == ["inserted 2", "line 4", "line 5", "line 6"]
     assert d.old.start == 4 and d.old.code.splitlines() == ["line 4", "line 5", "line 6"]

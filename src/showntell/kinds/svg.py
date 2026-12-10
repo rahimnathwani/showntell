@@ -321,8 +321,8 @@ def _number(v: str | None) -> float | None:
 def _name_of(e: ET.Element) -> str:
     """What a part is called: its <title>, else its own text."""
     for c in e:
-        if _local(c.tag) == "title" and (c.text or "").strip():
-            return " ".join(c.text.split())
+        if _local(c.tag) == "title" and (ctext := (c.text or "").strip()):
+            return " ".join(ctext.split())
     text = " ".join("".join(e.itertext()).split())
     return text if len(text) <= 60 else ""
 

@@ -7,6 +7,7 @@ hand-made tokens, without the model.
 
 from __future__ import annotations
 
+import itertools
 import os
 import re
 import subprocess
@@ -138,7 +139,7 @@ def _words(tokens):
 
 @pytest.mark.onnx
 def test_audio_length_is_plausible(backend):
-    audio, tokens = backend.synth(SENTENCE, "af_heart", 1.0)
+    audio, _tokens = backend.synth(SENTENCE, "af_heart", 1.0)
     assert isinstance(audio, np.ndarray) and audio.dtype == np.float32 and audio.ndim == 1
     assert np.isfinite(audio).all() and 0.05 < np.abs(audio).max() <= 1.5
     duration = len(audio) / SAMPLE_RATE
@@ -153,7 +154,7 @@ def test_token_times_increase_inside_the_audio(backend):
     duration = len(audio) / SAMPLE_RATE
     assert [t.text for t in tokens] == ["The", "cache", "answers", "most", "requests", "in", "a", "few", "microseconds"]
     starts = [t.start for t in tokens]
-    assert all(b > a for a, b in zip(starts, starts[1:], strict=False)), starts
+    assert all(b > a for a, b in itertools.pairwise(starts)), starts
     assert all(0 <= t.start < t.end <= duration for t in tokens)
     assert duration - tokens[-1].end < 0.5  # the last word ends near the end of the audio
     words = timed_words(Spoken(SENTENCE), tokens)  # the narrator finds every token in the text
@@ -177,7 +178,7 @@ def test_long_paragraph_is_chunked_with_timings_offset(backend):
     spoken = [t.text for t in mtokens if re.search(r"\w", t.text) and t.phonemes]
     assert [t.text for t in tokens] == spoken  # every word once, in order, across the cut
     starts = [t.start for t in tokens]
-    assert all(b > a for a, b in zip(starts, starts[1:], strict=False))
+    assert all(b > a for a, b in itertools.pairwise(starts))
     assert all(0 <= t.start < t.end <= duration for t in tokens)
     first, _ = backend.synth(" ".join(t.text + t.whitespace for t in parts[0]), "af_heart", 1.0)
     second_chunk_start = next(t for t in tokens if t.start >= len(first) / SAMPLE_RATE - 0.05)

@@ -29,7 +29,9 @@ def test_concurrent_spacy_downloads_both_succeed(tmp_path, monkeypatch):
     both_downloaded = threading.Barrier(2)
 
     class Response(io.BytesIO):
-        headers = {"Content-Length": str(len(data))}
+        def __init__(self, b: bytes) -> None:
+            super().__init__(b)
+            self.headers = {"Content-Length": str(len(b))}
 
         def __enter__(self):
             return self
@@ -51,7 +53,7 @@ def test_concurrent_spacy_downloads_both_succeed(tmp_path, monkeypatch):
     def run():
         try:
             results.append(ensure_spacy(tmp_path))
-        except Exception as e:  # noqa: BLE001 - the test reports any failure
+        except Exception as e:
             errors.append(e)
 
     threads = [threading.Thread(target=run) for _ in range(2)]

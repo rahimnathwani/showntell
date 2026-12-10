@@ -136,7 +136,7 @@ def test_a_source_quoting_long_lines_cuts_them(build, project):
 
 
 def test_finish_reports_sources_missing_and_unused(build):
-    w, b = build("# T\n\nOne[^a] and two[^b].\n\n[^a]: Here.\n[^c]: Nowhere.\n")
+    _w, b = build("# T\n\nOne[^a] and two[^b].\n\n[^a]: Here.\n[^c]: Nowhere.\n")
     b.issues = []
     b.check_all()
     codes = {i.code: i for i in b.issues}
@@ -167,7 +167,7 @@ def test_code_from_disk_with_body_reports_and_shows_file(build, project):
 
 
 def test_missing_file_is_an_issue(build, project):
-    w, b = build("# T\n\nA.\n\n## C\n\n```python file=src/nope.py\n```\n\nB.\n", root=project)
+    _w, b = build("# T\n\nA.\n\n## C\n\n```python file=src/nope.py\n```\n\nB.\n", root=project)
     assert any("not found" in i for i in b.issues)
 
 
@@ -213,7 +213,7 @@ def test_list_styles(build, md, style):
 
 
 def test_two_lists_on_one_slide_merge(build):
-    w, b = build("# T\n\nA.\n\n## L\n\n- a\n\n- b\n\nB.\n")
+    w, _b = build("# T\n\nA.\n\n## L\n\n- a\n\n- b\n\nB.\n")
     assert [i["body"] for i in w.slides[1].visual["items"]] == ["a", "b"] and len(w.slides) == 2
 
 

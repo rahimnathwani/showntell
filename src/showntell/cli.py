@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import logging
 import os
 import sys
@@ -182,10 +183,8 @@ def file_meta(file: Path, text: str) -> dict:
             meta["title"] = b.attrs.get("title", "")
             meta["frame"] = b.attrs.get("frame", "landscape")
             meta["voice"] = b.attrs.get("voice", "")
-            try:
+            with contextlib.suppress(ValueError):
                 meta["speed"] = float(b.attrs.get("speed", 1.0))
-            except ValueError:
-                pass
         elif b.kind == "heading":
             meta["title"] = meta["title"] or b.text
             break
@@ -232,8 +231,8 @@ def list_cmd(cfg: Config) -> None:
         return
     import json
 
-    from .export import timeline_total
     from .model import Walkthrough
+    from .timeline import timeline_total
 
     rows = []
     for d in walk.iterdir():

@@ -3,26 +3,44 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field, fields
+from typing import Any
 
 FORMAT_VERSION = 1  # docs/format.md
 STATE_VERSION = 1  # layout of walkthrough.json
+MAX_DESCRIPTION = 200  # characters
 
 FRAMES = {"landscape": (1280, 720), "square": (960, 960), "portrait": (720, 1280)}
+
+
+class ShowntellError(ValueError):
+    """Base class for domain errors returned to callers (subclasses ValueError for compatibility)."""
+
+
+class NotFoundError(ShowntellError):
+    """Unknown walkthrough handle or missing slide."""
+
+
+class LimitError(ShowntellError):
+    """Input size, slide count, narration length, or quota exceeded."""
+
+
+class AccessError(ShowntellError):
+    """Path outside project root or caller lacks access."""
 
 
 @dataclass
 class Say:
     id: str
     text: str = ""  # display text, as captions show it
-    code: list = field(default_factory=list)  # display ranges written as `code`
-    overrides: list = field(default_factory=list)  # (start, end, spoken)
-    notes: list = field(default_factory=list)  # footnote ids
-    cues: list = field(default_factory=list)  # resolved cues; "t" is filled once voiced
+    code: list[Any] = field(default_factory=list)  # display ranges written as `code`
+    overrides: list[Any] = field(default_factory=list)  # (start, end, spoken)
+    notes: list[str] = field(default_factory=list)  # footnote ids
+    cues: list[dict[str, Any]] = field(default_factory=list)  # resolved cues; "t" is filled once voiced
     pause: float = 0.0  # a silent pause instead of speech
     status: str = "pending"  # pending, ready, error
     key: str = ""  # audio cache key
     duration: float = 0.0
-    words: list = field(default_factory=list)
+    words: list[dict[str, Any]] = field(default_factory=list)
     error: str = ""
 
 
@@ -31,16 +49,16 @@ class Slide:
     id: str
     title: str = ""
     kind: str = "text"  # title, code, diff, diagram, math, table, list, image, chart, terminal, tree, text
-    classes: list = field(default_factory=list)
+    classes: list[str] = field(default_factory=list)
     shown: str = ""  # on-screen text from > quotes
-    visual: dict = field(default_factory=dict)
-    says: list = field(default_factory=list)
-    attrs: dict = field(default_factory=dict)
+    visual: dict[str, Any] = field(default_factory=dict)
+    says: list[Say] = field(default_factory=list)
+    attrs: dict[str, Any] = field(default_factory=dict)
     rev: int = 1
     line: int = 0  # where the slide starts in the walkthrough's Markdown
-    pair: dict = field(default_factory=dict)  # the second visual of a `.pair` slide: {kind, visual}
+    pair: dict[str, Any] = field(default_factory=dict)  # the second visual of a `.pair` slide: {kind, visual}
     icon: str = ""  # the heading's {icon=name}
-    icons: dict = field(default_factory=dict)  # name -> inner SVG of every icon the slide uses
+    icons: dict[str, str] = field(default_factory=dict)  # name -> inner SVG of every icon the slide uses
 
 
 @dataclass
@@ -52,7 +70,7 @@ class Walkthrough:
     description: str = ""  # one or two sentences for lists, the gallery and exported files
     frame: str = "landscape"
     theme: str = "dark"
-    tokens: dict = field(default_factory=dict)  # project colour overrides, already checked
+    tokens: dict[str, str] = field(default_factory=dict)  # project colour overrides, already checked
     voice: str = "af_heart"
     speed: float = 1.0
     root: str | None = None
@@ -60,16 +78,16 @@ class Walkthrough:
     created: float = 0.0
     updated: float = 0.0
     status: str = "writing"  # writing, finished
-    questions: list = field(default_factory=list)
-    notes: dict = field(default_factory=dict)
-    cited: dict = field(default_factory=dict)  # note id -> {file, start, code}: lines a `[^id]: file=...` source quotes
-    slides: list = field(default_factory=list)
-    retired: dict = field(default_factory=dict)  # removed slide id -> its last revision, so a new slide by that id voices afresh
+    questions: list[str] = field(default_factory=list)
+    notes: dict[str, str] = field(default_factory=dict)
+    cited: dict[str, dict[str, Any]] = field(default_factory=dict)  # note id -> {file, start, code}
+    slides: list[Slide] = field(default_factory=list)
+    retired: dict[str, int] = field(default_factory=dict)  # removed slide id -> its last revision
     link_shared: bool = False
     guide_sent: bool = False
     # Hosted mode only (docs/hosted-design.md): who made it, who else may view it, when it was last seen.
-    owner: dict = field(default_factory=dict)  # {iss, sub, email}; empty in local mode
-    shares: list = field(default_factory=list)  # emails, lower case
+    owner: dict[str, Any] = field(default_factory=dict)  # {iss, sub, email}; empty in local mode
+    shares: list[str] = field(default_factory=list)  # emails, lower case
     company: bool = False  # shared with everyone who can sign in
     viewed: float = 0.0
     format: int = FORMAT_VERSION

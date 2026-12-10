@@ -17,7 +17,9 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import copy
+import itertools
 import json
 import re
 import shutil
@@ -308,7 +310,7 @@ async def play_live(url: str, run_start: float) -> dict:
     A browser that fails to launch is recorded as an error rather than raised into the batch."""
     try:
         return await _play_live(url, run_start)
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:
         return {"error": f"{type(e).__name__}: {e}".strip()[:300]}
 
 
@@ -362,7 +364,7 @@ async def check_browser() -> None:
         async with async_playwright() as p:
             b = await p.chromium.launch()
             await b.close()
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:
         first = str(e).strip().splitlines()[0] if str(e).strip() else type(e).__name__
         sys.exit(f"headless Chromium does not launch ({first}); run `uv run playwright install chromium` first")
 
@@ -592,7 +594,7 @@ def summarize(w: Walkthrough | None, expect: list[str] | None = None) -> dict:
         "takeaways": sum(1 for s in content if s.kind != "text" and s.shown.strip()),
         "statements": sum(1 for s in content if s.kind == "text"),
         "icons": sum(1 for s in w.slides for _ in s.icons),
-        "alike": sum(1 for a, b in zip(shapes, shapes[1:], strict=False) if a == b and a[0] not in ("text", "svg")),
+        "alike": sum(1 for a, b in itertools.pairwise(shapes) if a == b and a[0] not in ("text", "svg")),
         "looks": [look(s) for s in w.slides],
         "residual_issues": res_total,
         "residual_codes": res_codes,
@@ -651,7 +653,7 @@ async def main() -> None:
                 if w and not args.no_asr:
                     async with asr_lock:
                         r["asr"] = await asyncio.to_thread(asr_checks, w, data_dir / "audio")
-            except Exception:  # noqa: BLE001 - one failed run is a row, not the end of the batch
+            except Exception:
                 r["error"] = traceback.format_exc()[-2000:]
                 print(f"failed {p['id']} on {m}:\n{r['error']}", flush=True)
             results.append(r)
@@ -677,10 +679,8 @@ async def main() -> None:
             method="POST",
             headers={"Authorization": f"Bearer {d['token']}", "Content-Type": "application/json"},
         )
-        try:
+        with contextlib.suppress(Exception):
             urllib.request.urlopen(req, timeout=3).read()
-        except Exception:
-            pass
     if not args.keep:
         shutil.rmtree(data_dir, ignore_errors=True)
 

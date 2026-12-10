@@ -9,15 +9,11 @@ import sys
 import time
 
 from . import __version__, browser, daemon
+from .browser import BROWSER_HINT, INSTALL_BROWSER
 from .config import Config
 
 # Until showntell is on PyPI, where this becomes `uvx showntell mcp`.
 INSTALL = "uvx showntell@latest mcp"
-# The browser that draws slides, fetched now rather than by the daemon in the background:
-# Playwright's Chromium headless shell, about 100 MB, once.
-INSTALL_BROWSER = "uvx --from showntell@latest playwright install --only-shell chromium"
-# Shown by finish (where the daemon runs `mcp`) and by MP4 export from the command line alike.
-BROWSER_HINT = f"the daemon fetches it in the background once the voice model is ready; to fetch it now, run\n    {INSTALL_BROWSER}"
 
 OK, WARN, FAIL = "ok", "warn", "fail"
 
@@ -86,7 +82,7 @@ def _hosted_checks(cfg: Config) -> list[tuple[str, str, str]]:
                 rows.append((FAIL, "sign-in provider", f"its discovery document names issuer {meta.get('issuer')!r}, not {issuer!r}"))
             else:
                 rows.append((OK, "sign-in provider", "discovery document found; issuer matches"))
-        except Exception as e:  # noqa: BLE001 - unreachable or not a provider
+        except Exception as e:
             rows.append((FAIL, "sign-in provider", f"{issuer}/.well-known/openid-configuration: {type(e).__name__}: {e}"))
     else:
         rows.append((WARN, "hosted settings", "the dev login (SHOWNTELL_DEV_USERS) is on: a trial on this machine only, never production"))
@@ -103,7 +99,7 @@ def _sandbox_check() -> tuple[str, str, str]:
 
         with sync_playwright() as pw:
             pw.chromium.launch(chromium_sandbox=True).close()
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:
         first = str(e).strip().splitlines()[0][:200] if str(e).strip() else type(e).__name__
         return FAIL, "chromium sandbox", f"Chromium will not start with its sandbox ({first}); see docs/self-hosting.md"
     return OK, "chromium sandbox", "Chromium starts with its sandbox on"

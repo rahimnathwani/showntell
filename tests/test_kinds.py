@@ -114,7 +114,7 @@ def test_block_problems_carry_the_catalogue_format_once(build):
 
 
 def test_build_order_check_covers_new_kinds(build):
-    w, b = build(f"# T\n\nOpening.\n\n## S {{#s .build}}\n\n{CHART}\n\nFirst [list](#list).\n\nThen [read](#read).\n")
+    _w, b = build(f"# T\n\nOpening.\n\n## S {{#s .build}}\n\n{CHART}\n\nFirst [list](#list).\n\nThen [read](#read).\n")
     b.check_all()
     assert any(i.code == "build_cue_order" for i in b.issues)
 

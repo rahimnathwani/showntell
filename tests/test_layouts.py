@@ -103,7 +103,7 @@ def test_a_third_visual_on_a_pair_gets_its_own_slide(build):
 
 
 def test_without_pair_a_second_visual_still_moves_on(build):
-    w, b = build("# T\n\nA.\n\n## S\n\n```python\nx = 1\n```\n\n```python\ny = 2\n```\n\nSaid.\n")
+    w, _b = build("# T\n\nA.\n\n## S\n\n```python\nx = 1\n```\n\n```python\ny = 2\n```\n\nSaid.\n")
     assert len(w.slides) == 3 and not w.slides[1].pair
 
 

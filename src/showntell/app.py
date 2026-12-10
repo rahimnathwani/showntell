@@ -41,13 +41,14 @@ class Guard:
         self.token = cfg.access_token if (not cfg.loopback or cfg.public_url) else ""
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] == "lifespan" and self.on_shutdown:
+        on_shutdown = self.on_shutdown
+        if scope["type"] == "lifespan" and on_shutdown:
 
             async def receive_and_clean():
                 msg = await receive()
                 if msg["type"] == "lifespan.shutdown":
                     try:
-                        self.on_shutdown()
+                        on_shutdown()
                     except Exception:
                         log.exception("cleanup on shutdown failed")
                 return msg
@@ -86,8 +87,9 @@ class Guard:
                 async def send_with_cookie(message):
                     if message["type"] == "http.response.start":
                         message.setdefault("headers", [])
-                        message["headers"] = list(message["headers"]) + [
-                            (b"set-cookie", f"showntell_t={self.token}; Path=/; HttpOnly; SameSite=Strict".encode())
+                        message["headers"] = [
+                            *list(message["headers"]),
+                            (b"set-cookie", f"showntell_t={self.token}; Path=/; HttpOnly; SameSite=Strict".encode()),
                         ]
                     await send(message)
 

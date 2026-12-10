@@ -117,7 +117,7 @@ def parse(src: str, known: set[str] | None = None, params: tuple[str, ...] = ("x
                 last = unary(depth)
                 node = (t[1], node, last)
                 divided = t[1] == "/"
-            elif starts_factor(t):  # implicit: 2x, 3(x+1), (x+1)(x-1), 2 sin(x)
+            elif t is not None and starts_factor(t):  # implicit: 2x, 3(x+1), (x+1)(x-1), 2 sin(x)
                 if t[0] == "num":
                     raise ExprError(f"a number follows another value (`{t[1]}`): put `*` between them")
                 if divided:

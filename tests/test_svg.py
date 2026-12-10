@@ -89,7 +89,7 @@ def test_cues_point_at_parts_nested_parts_regions_and_text(build):
 
 
 def test_unknown_part_lists_the_ids(build):
-    _, codes, b = last(build, f"## D\n\n```svg\n{DRAWING}\n```\n\nThe [moon](#moon).\n")
+    _, _codes, b = last(build, f"## D\n\n```svg\n{DRAWING}\n```\n\nThe [moon](#moon).\n")
     issue = next(i for i in b.issues if i.code == "cue_no_target")
     assert "no element `moon`" in issue and "sun, beam, eye" in issue
 
@@ -121,7 +121,7 @@ def test_step_drawings_are_versions_of_one_slide(build):
     assert s.kind == "svg" and len(s.visual["steps"]) == 2 and s.visual["steps"][1]["ids"] == ["moon", "note"]
     assert [c["kind"] for c in s.says[0].cues] == ["item", "step", "item"] and s.says[0].cues[1]["n"] == 2
     assert "extra_visual" not in codes and not [c for c in codes if c.startswith("cue")]
-    _, codes, b = last(build, f"## O\n\n```svg\n{one}\n```\n\nNo [later version](#step-2).\n")
+    _, codes, _b = last(build, f"## O\n\n```svg\n{one}\n```\n\nNo [later version](#step-2).\n")
     assert "cue_no_target" in codes
 
 

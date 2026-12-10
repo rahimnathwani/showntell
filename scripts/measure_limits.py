@@ -16,7 +16,8 @@ import sys
 import httpx
 from playwright.async_api import async_playwright
 
-lock = json.load(open(sys.argv[1]))
+with open(sys.argv[1], encoding="utf-8") as f:
+    lock = json.load(f)
 base = f"http://127.0.0.1:{lock['port']}"
 H = {"Authorization": f"Bearer {lock['token']}"}
 

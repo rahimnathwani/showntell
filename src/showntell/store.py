@@ -7,7 +7,9 @@ are handed to the loop with `call_soon_threadsafe`.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import copy
+import itertools
 import json
 import logging
 import re
@@ -17,46 +19,44 @@ import time
 import webbrowser
 from dataclasses import asdict
 from pathlib import Path
+from typing import Any
 
-from . import access, themes
+from . import access, source_edit, themes
 from .build import SPEED_RANGE, Builder
 from .checks import cues_bunched
-from .format import FOOTNOTE_DEF_RE, Parser
+from .format import Parser
 from .issues import Issue, player_issue
-from .model import FRAMES, STATE_VERSION, Say, Slide, Walkthrough, public_slide, slide_from_state
+from .model import (
+    FRAMES,
+    MAX_DESCRIPTION,
+    STATE_VERSION,
+    LimitError,
+    NotFoundError,
+    Say,
+    Slide,
+    Walkthrough,
+    public_slide,
+    slide_from_state,
+)
+from .source_edit import HEADING_LINE, heading_for, heading_with_id
 from .speech.base import resolve_voice
 from .speech.narrator import Narrator, cue_time
 from .themes import THEMES
+from .timeline import PARAGRAPH_GAP, narration_seconds, timeline_total
+
+_List = list
+_heading_for = heading_for
+_heading_with_id = heading_with_id
 
 log = logging.getLogger("showntell.store")
 
 MAX_SOURCE_BYTES = 1_000_000
 MAX_SLIDES = 80
+MAX_CACHED_SESSIONS = 64
 
 
-HEADING_LINE = re.compile(r"^ {0,3}#{1,6}\s")
-
-
-def _heading_for(s: Slide) -> str:
-    """A heading line that builds slide `s` again: its title, id, classes and attributes."""
-    attrs = [f"#{s.id}"] + [f".{c}" for c in s.classes if c != "chapter" or s.kind == "chapter"]
-    attrs += [f'{k}="{v}"' for k, v in s.attrs.items() if isinstance(v, str)]
-    return f"## {s.title} {{{' '.join(attrs)}}}"
-
-
-def _heading_with_id(line: str, sid: str) -> str:
-    """A heading line carrying `{#sid}`: replacing the id it had, or added to its attributes."""
-    m = re.search(r"\{([^{}]*)\}\s*$", line)
-    if not m:
-        return f"{line.rstrip()} {{#{sid}}}"
-    attrs = [a for a in m.group(1).split() if not a.startswith("#")]
-    return f"{line[: m.start()].rstrip()} {{{' '.join([f'#{sid}', *attrs])}}}"
-
-
-PARAGRAPH_GAP = 0.3  # matches the player's timeline
 STILL_S = 20.0  # longest stretch of narration with nothing changing on screen
 CUE_GAP_S = 1.5  # two cues closer than this: the first is gone before it can be read
-MAX_DESCRIPTION = 200  # characters
 MAX_QUESTIONS, MAX_QUESTION = 4, 300  # end questions kept, characters each
 TARGET_S = 240.0  # the guide aims for 2 to 4 minutes of narration
 ID_RE = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
@@ -74,6 +74,7 @@ class Session:
         self.player_issues: list[Issue] = []
         self.had_player_issues: set[str] = set()
         self.reported: set[str] = set()
+        self.reported_issues: set[Issue] = set()
         # Findings that need audio (timing), reported on the next call after the audio arrives.
         self.late_issues: list[Issue] = []
         self.viewed = False  # a player has connected at least once
@@ -95,10 +96,12 @@ class Session:
         if self.w.status == "finished":
             self.w.status = "writing"  # adding after finishing reopens it
         if len(self.source) + len(markdown) > MAX_SOURCE_BYTES:
-            raise ValueError("this walkthrough is over 1 MB of Markdown; start a new one")
+            raise LimitError("this walkthrough is over 1 MB of Markdown; start a new one")
         before = len(self.w.slides)
         # Kept to put back if the call fails part way, or (hosted) goes over a limit.
-        undo = copy.deepcopy({"w": self.w, "b": self.builder, "source": self.source})
+        # Deep-copy together so old_b.w stays aliased to old_w.
+        old_w, old_b = copy.deepcopy((self.w, self.builder))
+        old_source = self.source
         self.source += markdown if markdown.endswith("\n") else markdown + "\n"
         b = self.builder
         b.issues, b.new_says, b.changed = [], [], set()
@@ -106,7 +109,7 @@ class Session:
         try:
             b.add(markdown)
         except Exception:
-            self.w, self.builder, self.source = undo["w"], undo["b"], undo["source"]
+            self.w, self.builder, self.source = old_w, old_b, old_source
             raise
         if len(self.w.slides) > MAX_SLIDES:
             b._issue(
@@ -118,8 +121,8 @@ class Session:
         if lim:
             over = self._over_limits(lim, len(self.w.slides), spoken)
             if over:
-                self.w, self.builder, self.source = undo["w"], undo["b"], undo["source"]
-                raise ValueError(over)
+                self.w, self.builder, self.source = old_w, old_b, old_source
+                raise LimitError(over)
         if spoken > TARGET_S and "too_long" not in self.reported:
             self.reported.add("too_long")
             b._issue(
@@ -138,7 +141,7 @@ class Session:
         if size > lim.markdown_kb * 1024:
             from .hosted import say
 
-            raise ValueError(
+            raise LimitError(
                 say(
                     "markdown_too_big",
                     "This call carries {kb:.0f} KB of Markdown; the limit is {limit:g} KB.",
@@ -168,7 +171,7 @@ class Session:
             self._check_size(markdown, lim)
         idx = next((i for i, s in enumerate(self.w.slides) if s.id == slide_id), None)
         if idx is None:
-            raise ValueError(f"no slide `{slide_id}`. Slides: {', '.join(s.id for s in self.w.slides)}")
+            raise NotFoundError(f"no slide `{slide_id}`. Slides: {', '.join(s.id for s in self.w.slides)}")
         old = self.w.slides[idx]
         text = markdown.strip()
         if not re.match(r"^#{1,6}\s", text):
@@ -207,11 +210,11 @@ class Session:
             spoken = sum(x.duration or len(x.text.split()) / 2.7 for sl in [*others, new] for x in sl.says if x.text)
             over = self._over_limits(lim, len(self.w.slides), spoken)
             if over:
-                raise ValueError(over)
+                raise LimitError(over)
         issues = list(dict.fromkeys(issues + [x for x in b.issues if x not in issues]))
         self._take_notes(scratch)  # every check has passed: from here on the walkthrough changes
         # Previous player findings on this slide were for its old layout; let a re-check report afresh.
-        self.reported = {x for x in self.reported if not (isinstance(x, Issue) and x.slide == new.id)}
+        self.reported_issues = {x for x in self.reported_issues if x.slide != new.id}
         # Someone may be watching: keep showing the voiced old version until the new one has
         # its audio, so a revision never makes the viewer wait.
         stage = bool(self.subscribers) and all(x.status == "ready" for x in old.says if x.text)
@@ -242,23 +245,11 @@ class Session:
         """Put a revised slide's Markdown where the old slide's was, so the source reads as the
         walkthrough now is. Source lines the old Markdown held for citations that other slides
         still make stay, after it. Returns the line the slide starts on."""
-        lines = self.source.split("\n")
-        blocks = Parser().feed(self.source)
-        start = old.line if old.line > 0 else next((x.line for x in blocks if x.kind != "front"), len(lines))
-        after = [x.line for x in blocks if x.kind == "heading" and x.line > start]
-        after += [sl.line for sl in self.w.slides if sl.line > start]
-        end = min(after, default=len(lines))  # the next slide or section, or the end
-        new = text.rstrip("\n").split("\n")
-        new += [""] + self._still_cited(lines[start - 1 : end - 1], new, [*lines[: start - 1], *lines[end - 1 :]])
-        if new[-1] != "":
-            new.append("")
-        lines[start - 1 : end - 1] = new
-        delta = len(new) - (end - start)
+        self.source, start, delta = source_edit.rewrite_source(self.source, old, text, self.w.slides, self._cited())
         for sl in [*self.w.slides, *self.staged.values()]:
             if sl.line > start:
                 sl.line += delta
         self.builder.parser.lines_seen += delta
-        self.source = "\n".join(lines)
         self._sync_notes()
         return start
 
@@ -271,68 +262,20 @@ class Session:
             raise ValueError(f"a code block is still open; complete it with add_slides before you {what}")
 
     def _pieces(self) -> list[tuple[str | None, list[str]]]:
-        """The source cut into pieces, in source order: (slide id, its lines) for each slide, and
-        (None, lines) for anything between or around them (front matter, a questions section).
-        A slide that spilled from the one before (its second visual) has no heading of its own;
-        it gets one here, so its piece stays its own wherever it moves."""
-        lines = self.source.split("\n")
-        blocks = Parser().feed(self.source)
-        first = next((x.line for x in blocks if x.kind != "front"), len(lines))
-        starts = [(sl.line if sl.line > 0 else first, sl) for sl in self.w.slides]
-        if any(b[0] <= a[0] for a, b in zip(starts, starts[1:], strict=False)) or any(not 1 <= a <= len(lines) for a, _ in starts):
-            raise ValueError("the saved Markdown no longer lines up with the slides, so slides cannot be moved; start a new walkthrough")
-        bounds = sorted({x.line for x in blocks if x.kind == "heading"} | {a for a, _ in starts} | {len(lines)})
-        out: list[tuple[str | None, list[str]]] = []
-        at = 1
-        for k, (a, sl) in enumerate(starts):
-            if a > at:
-                out.append((None, lines[at - 1 : a - 1]))
-            end = next((b for b in bounds if b > a), len(lines) + 1)  # the next slide or section, or the end
-            piece = lines[a - 1 : end - 1]
-            if k > 0 and not (piece and HEADING_LINE.match(piece[0])):
-                piece = [_heading_for(sl), "", *piece]
-            out.append((sl.id, piece))
-            at = end
-        out.append((None, lines[at - 1 :]))
-        return out
+        return source_edit.split_pieces(self.source, self.w.slides)
 
     def _set_source(self, pieces: list[tuple[str | None, list[str]]]) -> None:
         """Write the pieces back as the source, each slide's ending in a blank line, and move every
         slide's line to where it now starts."""
-        before = self.source.count("\n")
-        at, line_of, kept = 1, {}, []
-        for sid, ls in pieces:
-            if sid is not None:
-                line_of[sid] = at
-                if ls and ls[-1] != "":
-                    ls = [*ls, ""]
-            kept.append(ls)
-            at += len(ls)
-        self.source = "\n".join(ln for ls in kept for ln in ls)
+        self.source, line_of, delta = source_edit.join_pieces(self.source, pieces)
         for sl in [*self.w.slides, *self.staged.values()]:
             if sl.id in line_of:
                 sl.line = line_of[sl.id]
-        self.builder.parser.lines_seen += self.source.count("\n") - before
+        self.builder.parser.lines_seen += delta
         self._sync_notes()
-
-    @staticmethod
-    def _note_text(raw: str) -> str:
-        """The note text a `file=` source line gives, as the builder writes it."""
-        m = re.match(r"file=(\S+)(?:\s+lines=(\S+))?\s*(.*)$", raw, re.S)
-        if not m:
-            return raw
-        where = m.group(1) + (f", lines {m.group(2)}" if m.group(2) else "")
-        return f"{m.group(3).strip()} ({where})" if m.group(3).strip() else where
 
     def _cited(self) -> set[str]:
         return {n for sl in [*self.w.slides, *self.staged.values()] for x in sl.says for n in x.notes}
-
-    def _still_cited(self, lost: list[str], *kept: list[str]) -> list[str]:
-        """Of the citation source lines in `lost`, those for citations a slide still makes and
-        that the `kept` lines do not define again."""
-        defined = {m.group(1) for ls in kept for ln in ls if (m := FOOTNOTE_DEF_RE.match(ln))}
-        cited = self._cited()
-        return [ln for ln in lost if (m := FOOTNOTE_DEF_RE.match(ln)) and m.group(1) in cited and m.group(1) not in defined]
 
     def _sync_notes(self) -> None:
         """Keep only the sources the source Markdown still defines, so state and Markdown agree."""
@@ -341,7 +284,7 @@ class Session:
             if not blk.text.startswith("file="):
                 self.w.notes[nid] = blk.text
                 self.w.cited.pop(nid, None)
-            elif self.w.notes.get(nid) != self._note_text(blk.text):  # another definition than the one in state: read it
+            elif self.w.notes.get(nid) != source_edit.note_text(blk.text):  # another definition than the one in state: read it
                 self.builder._note(blk)
         defined = set(blocks)
         for nid in [n for n in self.w.notes if n not in defined]:
@@ -489,7 +432,7 @@ class Session:
         self.w.slides = [by_id[x] for x in kept]
         # Source lines of removed slides for citations kept slides still make go on with the last slide.
         lost = [ln for sid in remove for ln in text[sid]]
-        keep = self._still_cited(lost, *(ls for _, ls in out))
+        keep = source_edit.still_cited(lost, self._cited(), *(ls for _, ls in out))
         if keep:
             last = max(i for i, (sid, _) in enumerate(out) if sid is not None)
             sid, ls = out[last]
@@ -649,7 +592,8 @@ class Session:
             say.status, say.error = "error", result.get("error", "speech failed")
         if self.first_say() is say:
             self._playable.set()
-        self._check_timing(slide)
+        if slide is not None:
+            self._check_timing(slide)
         if slide is staged:
             self._promote(slide_id)
             return
@@ -668,8 +612,8 @@ class Session:
                 continue
             marks += [t + c["t"] for c in x.cues if c.get("t") is not None]
             t += x.duration + PARAGRAPH_GAP
-        marks = sorted(marks) + [t]
-        gap, at = max(((b - a, a) for a, b in zip(marks, marks[1:], strict=False)), default=(0.0, 0.0))
+        marks = [*sorted(marks), t]
+        gap, at = max(((b - a, a) for a, b in itertools.pairwise(marks)), default=(0.0, 0.0))
         key = f"still:{slide.id}:{slide.rev}"
         if gap > STILL_S and key not in self.reported:
             self.reported.add(key)
@@ -700,9 +644,7 @@ class Session:
                     t += x.duration + PARAGRAPH_GAP
             marks.sort(key=lambda m: m[0])
             close = [
-                (b - a, x, y)
-                for (a, x), (b, y) in zip(marks, marks[1:], strict=False)
-                if b - a < CUE_GAP_S and x.get("target") != y.get("target")
+                (b - a, x, y) for (a, x), (b, y) in itertools.pairwise(marks) if b - a < CUE_GAP_S and x.get("target") != y.get("target")
             ]
             if not close:
                 continue
@@ -792,8 +734,8 @@ class Session:
 
     def report(self, body: dict | str) -> None:
         issue = player_issue(body if isinstance(body, dict) else {"message": body})
-        if issue is not None and issue not in self.reported:
-            self.reported.add(issue)
+        if issue is not None and issue not in self.reported_issues:
+            self.reported_issues.add(issue)
             self.player_issues.append(issue)
             if issue.slide and issue.code not in ("viewer_waited", "slow_render"):
                 self.had_player_issues.add(issue.slide)
@@ -856,11 +798,6 @@ def check_questions(questions: list[str]) -> list[str]:
     return kept
 
 
-def narration_seconds(w: Walkthrough) -> float:
-    """Spoken length so far: measured where voiced, else about 2.7 words a second."""
-    return sum(x.duration or len(x.text.split()) / 2.7 for sl in w.slides for x in sl.says if x.text)
-
-
 def _on_loop(loop: asyncio.AbstractEventLoop) -> bool:
     try:
         return asyncio.get_running_loop() is loop
@@ -878,6 +815,7 @@ class Store:
         open_browser: bool = False,
         link_suffix: str = "",
         hosted=None,
+        max_sessions: int = MAX_CACHED_SESSIONS,
     ) -> None:
         self.data_dir = data_dir
         self.base_url = base_url.rstrip("/")
@@ -887,6 +825,7 @@ class Store:
         self.open_browser = open_browser
         self.link_suffix = link_suffix  # e.g. "?t=token" when serving beyond localhost
         self.hosted = hosted  # hosted.Hosted in hosted mode: owners, shares and limits apply
+        self.max_sessions = max_sessions
         self.loop: asyncio.AbstractEventLoop | None = None
         self.sessions: dict[str, Session] = {}
         # What listings and limit checks need of each saved walkthrough, so they don't parse every
@@ -894,6 +833,21 @@ class Store:
         # changed from outside (prune, another process) is read again when its mtime moves.
         self._index: dict[str, tuple[int, dict]] = {}
         (data_dir / "walkthroughs").mkdir(parents=True, exist_ok=True)
+
+    def _evict(self, keep: str | None = None) -> None:
+        """Evict oldest finished, idle sessions when the in-memory cache exceeds `max_sessions`."""
+        if self.max_sessions <= 0 or len(self.sessions) <= self.max_sessions:
+            return
+        candidates = [
+            s
+            for s in self.sessions.values()
+            if s.w.id != keep and s.w.status == "finished" and not s.subscribers and not s.staged and s._save_handle is None
+        ]
+        candidates.sort(key=lambda s: max(s.w.updated, s.w.viewed))
+        excess = len(self.sessions) - self.max_sessions
+        for s in candidates[:excess]:
+            s.save_now()
+            self.sessions.pop(s.w.id, None)
 
     def walk_dir(self, wid: str) -> Path:
         return self.data_dir / "walkthroughs" / wid
@@ -935,6 +889,7 @@ class Store:
         s.late_issues += [Issue("theme_file", p, "Fix the file; the rest of it still applies.") for p in theme_problems]
         self.sessions[w.id] = s
         s.save_now()
+        self._evict(keep=w.id)
         return s
 
     def get(self, wid: str) -> Session | None:
@@ -962,14 +917,15 @@ class Store:
         s.builder.parser.lines_seen = s.source.count("\n")
         s.recall_findings()
         self.sessions[wid] = s
+        self._evict(keep=wid)
         s.staged = {sl.id: sl for sl in map(slide_from_state, d.get("staged") or [])}  # revisions waiting for audio
         for slide in [*w.slides, *s.staged.values()]:
             for say in slide.says:
-                if say.text and say.status != "ready":
+                if (say.text and say.status != "ready") or (
+                    say.text and say.status == "ready" and not self.narrator.audio_path(say.key).is_file()
+                ):
                     s._voice(slide, say)
-                elif say.text and say.status == "ready" and not self.narrator.audio_path(say.key).is_file():
-                    s._voice(slide, say)
-        if s.first_say() and s.first_say().status == "ready":
+        if (first := s.first_say()) and first.status == "ready":
             s._playable.set()
         return s
 
@@ -979,7 +935,7 @@ class Store:
         wid, _, key = (handle or "").strip().partition(".")
         s = self.get(wid)
         if s is None or not secrets.compare_digest(s.w.key, key) or (self.hosted and not access.owns(s.w, user)):
-            raise ValueError(UNKNOWN_HANDLE)
+            raise NotFoundError(UNKNOWN_HANDLE)
         return s
 
     def viewable(self, wid: str, user=None) -> Session | None:
@@ -997,8 +953,6 @@ class Store:
         return s
 
     def _remember(self, wid: str, data: dict, mtime: int) -> dict:
-        from .export import timeline_total
-
         row = {
             "id": data["id"],
             "key": data.get("key", ""),
@@ -1034,7 +988,7 @@ class Store:
         except (OSError, ValueError, KeyError, TypeError):
             return None
 
-    def list(self, limit: int = 50, user=None) -> list[dict]:
+    def list(self, limit: int = 50, user=None) -> _List[dict[str, Any]]:
         """Recent walkthroughs, newest change first. In hosted mode only those `user` may see,
         each with its `role` ("yours" or "shared"); shared ones carry no handle."""
         out = []
@@ -1098,10 +1052,8 @@ class Store:
 
     def on_playable(self, s: Session) -> None:
         if self.open_browser:
-            try:
+            with contextlib.suppress(Exception):
                 webbrowser.open(s.url)
-            except Exception:
-                pass
 
 
 def _new_id() -> str:

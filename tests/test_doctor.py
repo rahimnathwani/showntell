@@ -25,13 +25,13 @@ def test_browser_row_says_the_daemon_fetches_it_and_what_is_off_until_then(no_br
 
 def test_browser_row_reports_the_daemons_download(no_browser):
     lock = {"health": {"browser": {"state": "downloading", "detail": "downloading (40% of 99 MiB)"}}}
-    status, name, detail = doctor._browser_check(lock)
+    status, _name, detail = doctor._browser_check(lock)
     assert status == doctor.WARN and "the daemon reports: downloading (40% of 99 MiB)" in detail
 
 
 def test_browser_row_when_turned_off(no_browser, monkeypatch):
     monkeypatch.setenv("SHOWNTELL_BROWSER", "off")
-    status, name, detail = doctor._browser_check()
+    status, _name, detail = doctor._browser_check()
     assert status == doctor.WARN and "SHOWNTELL_BROWSER=off" in detail and "not downloaded" not in detail
 
 
@@ -39,7 +39,7 @@ def test_browser_row_names_missing_libraries(monkeypatch):
     monkeypatch.delenv("SHOWNTELL_BROWSER", raising=False)
     monkeypatch.setattr(browser, "installed", lambda: True)
     monkeypatch.setattr(browser, "verify", lambda: browser.explain_launch_error(RuntimeError("Host system is missing dependencies")))
-    status, name, detail = doctor._browser_check()
+    status, _name, detail = doctor._browser_check()
     assert status == doctor.WARN and "install-deps chromium" in detail
 
 

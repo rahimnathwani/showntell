@@ -195,9 +195,8 @@ def _map_range(old: list[str], new: list[str], n0: int, n1: int) -> tuple[int, i
     """Old-side range that corresponds to new lines n0..n1."""
     o0 = o1 = None
     for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, old, new, autojunk=False).get_opcodes():
-        if j2 < n0 or j1 >= n1:
-            if tag != "equal" or j2 < n0:
-                continue
+        if (j2 < n0 or j1 >= n1) and (tag != "equal" or j2 < n0):
+            continue
         if tag == "equal":
             lo, hi = max(j1, n0 - 1), min(j2, n1)
             if lo < hi:
@@ -208,7 +207,7 @@ def _map_range(old: list[str], new: list[str], n0: int, n1: int) -> tuple[int, i
             if i2 > i1:
                 o0 = i1 + 1 if o0 is None else min(o0, i1 + 1)
                 o1 = i2 if o1 is None else max(o1, i2)
-    if o0 is None:
+    if o0 is None or o1 is None:
         return 1, min(len(old), max(1, n1 - n0 + 1))
     return o0, o1
 

@@ -167,7 +167,7 @@ class Parser:
                 if end is None:
                     self.pending = "\n".join(lines[i:]) + "\n"
                     break
-                body = "\n".join([rest] + lines[i + 1 : end] + [lines[end].strip()[:-2]]).strip()
+                body = "\n".join([rest, *lines[i + 1 : end], lines[end].strip()[:-2]]).strip()
                 blocks.append(Block("math", lineno, body))
                 i = end + 1
                 continue

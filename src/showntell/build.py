@@ -10,15 +10,16 @@ from __future__ import annotations
 import re
 import shutil
 from pathlib import Path
+from typing import Any
 
-from . import expr, icons, kinds, sources
-from .checks import Checks, generated
-from .cues import CueResolver
-from .format import Block, Parser, inline_plain, parse_item, parse_narration, parse_table
+from . import checks, cues, expr, icons, kinds, sources
+from .format import Block, Cue, Parser, inline_plain, parse_item, parse_narration, parse_table
 from .issues import Issue
 from .kinds.base import catalogue_entry, catalogue_format
 from .mermaid import asks_elk, diagram_type, parse_mermaid
-from .model import Say, Slide, Walkthrough
+from .model import FRAMES, MAX_DESCRIPTION, Say, Slide, Walkthrough
+from .speech.base import contrast_voice, resolve_voice
+from .themes import THEMES
 from .trace import parse_trace
 
 # Comfortable sizes, measured on the player at each frame (scripts/measure_limits.py).
@@ -53,7 +54,7 @@ def _kind_recovery(kind: str) -> str:
     return f"{hint} Call slide_kind_help(['{kind}']) for full syntax.".strip()
 
 
-class Builder(CueResolver, Checks):
+class Builder:
     def __init__(self, w: Walkthrough, assets_dir: Path, hosted: bool = False) -> None:
         self.w = w
         self.assets_dir = assets_dir
@@ -66,6 +67,10 @@ class Builder(CueResolver, Checks):
         self.changed: set[str] = set()
         self.visual_line = 0  # where the visual being added starts, for a slide it spills onto
         self.into_pair = False  # the visual being added is the second one on a `.pair` slide
+        self._raw_cues: dict[str, list[Cue]] = {}
+        self._slide_findings: set[tuple[str, str | None, str]] = set()
+        self._runs_seen: set[tuple[str, str]] = set()
+        self._hints_given: set[str] = set()
 
     @property
     def root(self) -> Path | None:
@@ -93,6 +98,46 @@ class Builder(CueResolver, Checks):
         if slide is None and self.w.slides:
             slide = self.w.slides[-1].id
         self.issues.append(Issue(code, message, fix, slide=slide, line=line or None))
+
+    def _check_code(self, vis: dict[str, Any]) -> None:
+        slide = self.w.slides[-1].id if self.w.slides else None
+        self.issues.extend(checks.check_code_size(vis, self.limits, slide=slide))
+
+    def _check_diff(self, vis: dict[str, Any]) -> None:
+        slide = self.w.slides[-1].id if self.w.slides else None
+        self.issues.extend(checks.check_diff_size(vis, self.limits, slide=slide))
+
+    def _check_finished_slide(self, s: Slide) -> None:
+        self.issues.extend(
+            checks.check_finished_slide(
+                s,
+                self.w,
+                self.limits,
+                self._raw_cues,
+                seen=self._slide_findings,
+                hints_given=self._hints_given,
+            )
+        )
+
+    def check_runs(self) -> None:
+        self.issues.extend(checks.check_runs(self.w, seen=self._runs_seen, hints_given=self._hints_given))
+
+    def check_all(self) -> None:
+        self.issues.extend(
+            checks.check_all(
+                self.w,
+                self.limits,
+                self._raw_cues,
+                slide_findings=self._slide_findings,
+                runs_seen=self._runs_seen,
+                hints_given=self._hints_given,
+            )
+        )
+
+    def _resolve_cues(self, s: Slide, say: Say, reresolve: bool = False) -> None:
+        raw, found = cues.resolve_cues(s, say, self._raw_cues.get(say.id), reresolve=reresolve)
+        self._raw_cues[say.id] = raw
+        self.issues.extend(found)
 
     # -- appending ----------------------------------------------------------------------
 
@@ -134,8 +179,6 @@ class Builder(CueResolver, Checks):
         sid = self._unique_id(sid)
         icon = attrs.pop("icon", "")
         if "voice" in attrs:
-            from .speech.base import contrast_voice, resolve_voice
-
             raw_voice = str(attrs.pop("voice") or "").strip()
             if raw_voice.lower() == "contrast":
                 attrs["voice"] = contrast_voice(self.w.voice)
@@ -167,9 +210,17 @@ class Builder(CueResolver, Checks):
 
     def _use_icon(self, s: Slide, name: str, line: int) -> bool:
         """Copy a named icon into the slide; an unknown name is reported with names close to it."""
-        if not self._known_icon(name, line):
+        svg = icons.get(name)
+        if svg is None:
+            close = icons.suggest(name)
+            self._issue(
+                "icon_unknown",
+                f"Line {line}: there is no icon `{name}`" + (f"; close: {', '.join(close)}." if close else "."),
+                "Use a Lucide icon name, such as database, server, cloud, lock, zap, clock or users.",
+                line=line,
+            )
             return False
-        s.icons[name] = icons.get(name)
+        s.icons[name] = svg
         return True
 
     def _known_icon(self, name: str, line: int) -> bool:
@@ -195,15 +246,10 @@ class Builder(CueResolver, Checks):
 
     def _apply(self, b: Block) -> None:
         if b.kind == "front":
-            from .model import FRAMES
-            from .speech.base import resolve_voice
-
             a = b.attrs
             if a.get("title"):
                 self.w.title = a["title"][:120]
             if a.get("description"):
-                from .store import MAX_DESCRIPTION
-
                 self.w.description = " ".join(a["description"].split())[:MAX_DESCRIPTION]
             if a.get("frame"):
                 if a["frame"] in FRAMES:
@@ -220,8 +266,6 @@ class Builder(CueResolver, Checks):
                 except ValueError as e:
                     self._issue("front_matter", f"Front matter voice: {e} Kept {self.w.voice}.", line=b.line)
             if a.get("theme"):
-                from .themes import THEMES
-
                 if a["theme"] in THEMES:
                     self.w.theme = a["theme"]
                 else:
@@ -563,8 +607,8 @@ class Builder(CueResolver, Checks):
         else:
             s.kind, s.visual = kind, visual
         for it in visual.get("items", []):  # icons leading list items and numbers
-            if isinstance(it, dict) and it.get("icon"):
-                s.icons[it["icon"]] = icons.get(it["icon"])
+            if isinstance(it, dict) and (iname := it.get("icon")) and (isvg := icons.get(iname)):
+                s.icons[iname] = isvg
         self.changed.add(s.id)
         for say in s.says:  # cues written before the visual arrived
             self._resolve_cues(s, say, reresolve=True)
@@ -652,7 +696,7 @@ class Builder(CueResolver, Checks):
             except sources.SourceError as e:
                 self._issue("source_error", f"Line {b.line}: {e}", line=b.line)
                 return
-            if generated(b.attrs["file"]):
+            if checks.generated(b.attrs["file"]):
                 self._issue(
                     "generated_file",
                     f"Line {b.line}: {b.attrs['file']} is a lockfile or generated file.",
@@ -784,7 +828,7 @@ class Builder(CueResolver, Checks):
         if not n.display:
             return
         say = Say(id=self._say_id(s), text=n.display, code=n.code, overrides=[list(x) for x in n.say], notes=n.notes)
-        say._cues = n.cues  # raw cues, resolved below
+        self._raw_cues[say.id] = n.cues
         self._resolve_cues(s, say)
         s.says.append(say)
         self.changed.add(s.id)

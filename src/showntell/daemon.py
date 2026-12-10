@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import hashlib
 import json
@@ -25,7 +26,8 @@ class FileLock:
 
     def acquire(self) -> bool:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.fh = open(self.path, "a+", encoding="utf-8")
+        # Held open across acquire/release; __exit__ closes the file and drops the lock.
+        self.fh = open(self.path, "a+", encoding="utf-8")  # noqa: SIM115
         try:
             if os.name == "nt":
                 import msvcrt
@@ -95,10 +97,8 @@ def write_lock(cfg: Config, token: str) -> None:
 def clear_lock(cfg: Config) -> None:
     lock = read_lock(cfg)
     if lock and lock.get("pid") == os.getpid():
-        try:
+        with contextlib.suppress(OSError):
             cfg.lockfile.unlink()
-        except OSError:
-            pass
 
 
 def health(port: int, timeout: float = 1.0) -> dict | None:
@@ -147,10 +147,8 @@ def _shutdown(lock: dict) -> None:
         method="POST",
         headers={"Authorization": f"Bearer {lock['token']}", "Content-Type": "application/json"},
     )
-    try:
+    with contextlib.suppress(Exception):
         urllib.request.urlopen(req, timeout=2).read()
-    except Exception:
-        pass
 
 
 def ensure(cfg: Config, log=print) -> dict:
@@ -191,12 +189,14 @@ def _ensure(cfg: Config, log) -> dict:
         return lock
     cfg.data_dir.mkdir(parents=True, exist_ok=True)
     cap_log(cfg.data_dir / "daemon.log")
-    logfile = open(cfg.data_dir / "daemon.log", "ab")
     args = [sys.executable, "-m", "showntell", "serve", "--port", str(cfg.port), "--host", cfg.host, "--data", str(cfg.data_dir)]
     detach: dict = {"start_new_session": True}
     if os.name == "nt":  # outlive the MCP client's console
         detach = {"creationflags": subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP}
-    subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=logfile, stderr=logfile, env={**os.environ, "PYTHONUNBUFFERED": "1"}, **detach)
+    with open(cfg.data_dir / "daemon.log", "ab") as logfile:
+        subprocess.Popen(
+            args, stdin=subprocess.DEVNULL, stdout=logfile, stderr=logfile, env={**os.environ, "PYTHONUNBUFFERED": "1"}, **detach
+        )
     deadline = time.time() + 60
     while time.time() < deadline:
         lock = running(cfg)

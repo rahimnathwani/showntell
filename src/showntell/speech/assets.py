@@ -78,7 +78,7 @@ def go_offline() -> None:
 
 
 def _progress_tqdm(status: Status, label: str):
-    from tqdm.auto import tqdm
+    from tqdm import tqdm
 
     class Tracked(tqdm):  # type: ignore[misc]
         def __init__(self, *a, **k):
@@ -157,6 +157,6 @@ def _redirect_spacy(path: Path) -> None:
     def patched_is_package(name):
         return True if name == SPACY_NAME else is_package(name)
 
-    spacy.load = patched_load
-    spacy.util.is_package = patched_is_package
-    spacy._showntell_redirect = str(path)
+    spacy.load = patched_load  # ty: ignore[invalid-assignment]
+    spacy.util.is_package = patched_is_package  # ty: ignore[invalid-assignment]
+    spacy._showntell_redirect = str(path)  # ty: ignore[missing-attribute]

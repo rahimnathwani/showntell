@@ -68,6 +68,7 @@ dev = [
     "pytest>=9.1.1",
     "pytest-asyncio>=1.2",
     "ruff>=0.14",
+    "ty>=1.0",
 ]
 
 [tool.pytest.ini_options]
@@ -87,5 +88,12 @@ target-version = "py312"
 extend-exclude = ["tests/js/golden/files"]  # frozen excerpts of source files, not code
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "I", "B", "UP"]
-ignore = ["E501", "B008"]
+select = ["E", "F", "W", "I", "B", "UP", "PIE", "SIM", "RUF"]
+ignore = [
+    "E501",
+    "B008",
+    # Phonemes, math operators, and prose typography intentionally use Unicode symbols.
+    "RUF001",
+    "RUF002",
+    "RUF003",
+]

@@ -13,10 +13,14 @@ import shutil
 import time
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 from .issues import as_dict
-from .store import UNKNOWN_HANDLE, Store, check_questions, narration_seconds
+from .model import NotFoundError
+from .store import UNKNOWN_HANDLE, Store, check_questions
+from .timeline import EMPTY, SCENE_LEAD, estimate_say, narration_seconds, slide_starts, timeline, timeline_total
+
+_List = list
 
 log = logging.getLogger("showntell")
 _browser_warned = False
@@ -24,6 +28,24 @@ _browser_warned = False
 
 def _dicts(items) -> list[dict]:
     return [as_dict(i) for i in items]
+
+
+class Service(Protocol):
+    """Shared RPC contract implemented by LocalService (in-daemon) and RemoteService (stdio shim)."""
+
+    async def start(
+        self, title: str, frame: str, voice: str, speed: float, project_dir: str | None, theme: str = "", description: str = ""
+    ) -> dict[str, Any]: ...
+    async def add(self, handle: str, markdown: str) -> dict[str, Any]: ...
+    async def playable(self, handle: str, timeout: float, give_up: bool = False) -> dict[str, Any]: ...
+    async def revise(self, handle: str, slide: str, markdown: str) -> dict[str, Any]: ...
+    async def insert(self, handle: str, after: str, markdown: str) -> dict[str, Any]: ...
+    async def arrange(self, handle: str, order: _List[str] | None, remove: _List[str] | None) -> dict[str, Any]: ...
+    async def finish(self, handle: str, questions: _List[str] | None, check: bool = True) -> dict[str, Any]: ...
+    async def list(self) -> _List[dict[str, Any]]: ...
+    async def source(self, wid: str) -> str: ...
+    async def preview(self, handle: str, slides: _List[str] | None = None, short: int = 360) -> dict[str, Any]: ...
+    async def export(self, handle: str, path: str = "", format: str = "mp4", max_mb: float = 0) -> dict[str, Any]: ...
 
 
 class LocalService:
@@ -66,6 +88,7 @@ class LocalService:
         """Hosted: room for one more walkthrough under the user's limits."""
         from .hosted import WRITING_STALE_S, say
 
+        assert self.store.hosted is not None
         lim = self.store.hosted.limits
         mine = [r for r in self.store.list(10**9, user) if r["role"] == "yours"]
         recent = time.time() - WRITING_STALE_S
@@ -103,7 +126,11 @@ class LocalService:
         """Wait up to `timeout` for the opening narration. Marks the link shared once it is,
         or at once with `give_up`, so later calls stop waiting."""
         s = self.store.by_handle(handle, user)
-        status = await s.wait_playable(timeout) if timeout > 0 else (s.first_say().status if s.first_say() else "empty")
+        if timeout > 0:
+            status = await s.wait_playable(timeout)
+        else:
+            first = s.first_say()
+            status = first.status if first is not None else "empty"
         if give_up and status == "pending":
             s.w.link_shared = True
         # The counts after the wait: an add's reply that waited for the opening reports these.
@@ -152,7 +179,7 @@ class LocalService:
         r["issues"] = _dicts(r["issues"] + s.take_late_issues())
         return {**r, "url": s.url, "total_slides": len(s.w.slides), **_counts(s), "player_issues": _dicts(s.take_player_issues())}
 
-    async def arrange(self, handle: str, order: list[str] | None, remove: list[str] | None, user=None) -> dict:
+    async def arrange(self, handle: str, order: _List[str] | None, remove: _List[str] | None, user=None) -> dict:
         s = self.store.by_handle(handle, user)
         first = s.w.slides[0].id if s.w.slides else ""
         r = s.arrange(order, remove)
@@ -167,13 +194,12 @@ class LocalService:
             "player_issues": _dicts(s.take_player_issues()),
         }
 
-    async def finish(self, handle: str, questions: list[str] | None, check: bool = True, user=None) -> dict:
+    async def finish(self, handle: str, questions: _List[str] | None, check: bool = True, user=None) -> dict:
         """Close the walkthrough. `check=False` skips drawing the slides headless, for callers
         that only wait for the audio (exporting a Markdown file)."""
         import base64
 
         from .checks import alike_runs, look
-        from .export import slide_starts, timeline_total
 
         s = self.store.by_handle(handle, user)
         check_questions(questions or [])  # before drawing, so a refusal is quick
@@ -184,7 +210,7 @@ class LocalService:
         want = [sid for run in runs for sid in run][:ALIKE_SHOTS_MAX]
         unchecked = await self._check_layout(s, want, shots, reasons) if layout else None
         if s.deleted:  # while the slides were drawn
-            raise ValueError(UNKNOWN_HANDLE)
+            raise NotFoundError(UNKNOWN_HANDLE)
         issues = s.finish(questions, unchecked=unchecked) + s.take_late_issues()
         says = [x for sl in s.w.slides for x in sl.says if x.text]
         starts = slide_starts(s.w)
@@ -214,11 +240,11 @@ class LocalService:
             "thumbs": [{"id": sid, "reason": reasons.get(sid, ""), "png": base64.b64encode(shots[sid]).decode()} for sid in thumb_ids],
         }
 
-    async def list(self, user=None) -> list[dict]:
+    async def list(self, user=None) -> _List[dict]:
         return self.store.list(20, user)
 
     async def share(
-        self, handle: str, add: list[str] | None = None, remove: list[str] | None = None, company: bool | None = None, user=None
+        self, handle: str, add: _List[str] | None = None, remove: _List[str] | None = None, company: bool | None = None, user=None
     ) -> dict:
         """Hosted: change who else may view a walkthrough. Takes effect on their next request,
         and ends their open live updates when access goes."""
@@ -230,13 +256,15 @@ class LocalService:
             )
         return self.share_session(self.store.by_handle(handle, user), add, remove, company)
 
-    def share_session(self, s, add: list[str] | None = None, remove: list[str] | None = None, company: bool | None = None) -> dict:
+    def share_session(self, s, add: _List[str] | None = None, remove: _List[str] | None = None, company: bool | None = None) -> dict:
         """The checks and the change behind both `share_walkthrough` and the page's Share control;
         the caller has already made sure the user owns `s`. All or nothing."""
         from .hosted import say
         from .identity import signs_in_as
 
-        allowed = self.store.hosted.allowed_domains
+        h = self.store.hosted
+        assert h is not None
+        allowed = h.allowed_domains
         shares, seen = list(s.w.shares), set(s.w.shares)
         before = set(shares)
         for raw in add or []:
@@ -262,10 +290,12 @@ class LocalService:
         s.save_now()
         # Added all the same, since people may sign in later; but a share matches the address
         # someone signs in with, which for Entra is the UPN and can differ from their mail.
-        unknown = [x for x in s.w.shares if x not in before and signs_in_as(self.store.hosted.identity, x) is False]
+        unknown = [x for x in s.w.shares if x not in before and signs_in_as(h.identity, x) is False]
         return {"url": s.url, "shares": list(s.w.shares), "company": s.w.company, "unknown": unknown}
 
-    async def _check_layout(self, s, shoot: list[str] = (), shots: dict | None = None, reasons: dict | None = None) -> tuple[str, str]:
+    async def _check_layout(
+        self, s, shoot: _List[str] | tuple[str, ...] = (), shots: dict | None = None, reasons: dict | None = None
+    ) -> tuple[str, str]:
         """Draw every slide fully revealed in headless Chromium, so the player's render and layout
         checks report before the agent stops; pictures of slides with layout findings, alike runs,
         and custom drawings go into `shots` with their reason in `reasons`.
@@ -286,6 +316,7 @@ class LocalService:
 
         async def run() -> None:
             async with self._browser(), Capturer(**self._capture_target(s, limit), short=360) as c:
+                assert c.page is not None
                 for i, sid in enumerate(list(ends)[:LAYOUT_CHECK_MAX]):
                     before = len(await c.page.evaluate("window.__showntell.findings || []"))
                     await c.seek_slide(sid, measure=True)
@@ -321,7 +352,7 @@ class LocalService:
             return "not_checked", f"the headless player failed: {str(e).splitlines()[0][:200]}"
         return "", ""
 
-    async def _check_slide_layout(self, s, sid: str) -> tuple[list[dict], dict | None]:
+    async def _check_slide_layout(self, s, sid: str) -> tuple[_List[dict], dict | None]:
         """Re-check one revised slide in headless Chromium and capture its thumbnail."""
         import asyncio
         import base64
@@ -338,6 +369,7 @@ class LocalService:
         async def run() -> None:
             nonlocal png
             async with self._browser(limit), Capturer(**self._capture_target(s, limit), short=360) as c:
+                assert c.page is not None
                 await c.seek_slide(sid, measure=True)
                 png = await c.shot()
                 for f in await c.page.evaluate("window.__showntell.findings || []"):
@@ -374,7 +406,7 @@ class LocalService:
             "sandbox": h.chromium_sandbox,
         }
 
-    async def preview(self, handle: str, slides: list[str] | None = None, short: int = 360, user=None) -> dict:
+    async def preview(self, handle: str, slides: _List[str] | None = None, short: int = 360, user=None) -> dict:
         """Pictures of slides as the viewer sees them once fully revealed, for the agent to check."""
         import asyncio
         import base64
@@ -388,7 +420,7 @@ class LocalService:
         unknown = [x for x in (slides or []) if x not in ends]
         if len(want) > PREVIEW_MAX:
             want = want[-PREVIEW_MAX:] if not slides else want[:PREVIEW_MAX]
-        limit = self.store.hosted.limits.check_s if self.store.hosted else None
+        limit = h.limits.check_s if (h := self.store.hosted) else None
         try:
             if not want:
                 shots = []
@@ -400,7 +432,7 @@ class LocalService:
         except CaptureUnavailable as e:
             raise ValueError(str(e)) from e
         except TimeoutError:
-            raise ValueError(f"drawing the slides took over {limit:g} s") from None
+            raise ValueError(f"drawing the slides took over {limit or 0:g} s") from None
         return {
             "url": s.url,
             "slides": [
@@ -435,7 +467,7 @@ class LocalService:
         import asyncio
         import functools
 
-        from .export import export_html, timeline_total
+        from .export import export_html
         from .video import render_mp4
 
         wait_s = EXPORT_WAIT_S if wait_s is None else wait_s
@@ -459,7 +491,7 @@ class LocalService:
         while not s.deleted and any(x.status == "pending" for x in says) and time.monotonic() - t0 < wait_s:
             await asyncio.sleep(0.5)
         if s.deleted:  # while waiting for the voice
-            raise ValueError(UNKNOWN_HANDLE)
+            raise NotFoundError(UNKNOWN_HANDLE)
         pending = sum(1 for x in says if x.status == "pending")
         if pending:
             raise ValueError(f"{pending} paragraph(s) are still being voiced after {wait_s:.0f} s; try again shortly")
@@ -476,7 +508,11 @@ class LocalService:
         try:
             if format == "mp4":
                 render = functools.partial(render_mp4, data_dir, s.w.id, out, quiet=True, max_bytes=int(max_mb * 1e6), **hosted_kw)
-                r = await (job.run(render, h.limits.export_min * 60) if h else asyncio.to_thread(render))
+                if h:
+                    assert job is not None
+                    r = await job.run(render, h.limits.export_min * 60)
+                else:
+                    r = await asyncio.to_thread(render)
                 shrunk, errors = r["shrunk"], r["errors"]
             else:
                 await asyncio.to_thread(export_html, data_dir, s.w.id, out)
@@ -488,12 +524,13 @@ class LocalService:
         except SystemExit as e:  # the exporters stop the command line this way
             raise ValueError(str(e)) from None
         except TimeoutError:
-            raise ValueError(f"the export took over {h.limits.export_min:g} minutes") from None
+            limit_min = h.limits.export_min if h else 0
+            raise ValueError(f"the export took over {limit_min:g} minutes") from None
         finally:
             if s.deleted and h:  # deleted while rendering: leave nothing of it behind
                 shutil.rmtree(self.store.walk_dir(s.w.id), ignore_errors=True)
         if s.deleted:
-            raise ValueError(UNKNOWN_HANDLE)
+            raise NotFoundError(UNKNOWN_HANDLE)
         extra = {"download": f"{s.store.base_url}/w/{s.w.id}/exports/{out.name}"} if h else {}
         return {
             **extra,
@@ -510,7 +547,7 @@ class LocalService:
     async def source(self, wid: str, user=None) -> str:
         s = self.store.owned(wid, user)
         if s is None:
-            raise ValueError(f"no walkthrough {wid}")
+            raise NotFoundError(f"no walkthrough {wid}")
         return s.source
 
 
@@ -527,14 +564,14 @@ class RemoteService:
         # replaced: then nothing answers, or a new daemon refuses the old token.
         self.reconnect = reconnect
 
-    async def _call(self, method: str, http_timeout: float | None = None, **kw) -> Any:
+    async def _call(self, method: str, http_timeout: float | None = None, **kw: Any) -> Any:
         import asyncio
 
         import httpx
 
-        extra = {"timeout": http_timeout} if http_timeout else {}
+        timeout = http_timeout if http_timeout is not None else httpx.USE_CLIENT_DEFAULT
         try:
-            r = await self.client.post(f"{self.base}/api/rpc/{method}", json=kw, **extra)
+            r = await self.client.post(f"{self.base}/api/rpc/{method}", json=kw, timeout=timeout)
         except httpx.ConnectError:
             if not self.reconnect:
                 raise
@@ -544,7 +581,8 @@ class RemoteService:
             base, token = await asyncio.to_thread(self.reconnect)
             self.base = base.rstrip("/")
             self.client.headers["Authorization"] = f"Bearer {token}"
-            r = await self.client.post(f"{self.base}/api/rpc/{method}", json=kw, **extra)
+            r = await self.client.post(f"{self.base}/api/rpc/{method}", json=kw, timeout=timeout)
+        assert r is not None
         try:
             data = r.json()
         except ValueError:  # a plain-text refusal, or not the daemon at all
@@ -553,41 +591,43 @@ class RemoteService:
             raise ValueError(data.get("error", f"daemon error {r.status_code}"))
         return data["result"]
 
-    async def start(self, title, frame, voice, speed, project_dir, theme="", description=""):
+    async def start(
+        self, title: str, frame: str, voice: str, speed: float, project_dir: str | None, theme: str = "", description: str = ""
+    ) -> dict[str, Any]:
         return await self._call(
             "start", title=title, frame=frame, voice=voice, speed=speed, project_dir=project_dir, theme=theme, description=description
         )
 
-    async def add(self, handle, markdown):
+    async def add(self, handle: str, markdown: str) -> dict[str, Any]:
         return await self._call("add", handle=handle, markdown=markdown)
 
-    async def playable(self, handle, timeout, give_up=False):
+    async def playable(self, handle: str, timeout: float, give_up: bool = False) -> dict[str, Any]:
         return await self._call("playable", handle=handle, timeout=timeout, give_up=give_up)
 
-    async def revise(self, handle, slide, markdown):
+    async def revise(self, handle: str, slide: str, markdown: str) -> dict[str, Any]:
         return await self._call("revise", handle=handle, slide=slide, markdown=markdown)
 
-    async def insert(self, handle, after, markdown):
+    async def insert(self, handle: str, after: str, markdown: str) -> dict[str, Any]:
         return await self._call("insert", handle=handle, after=after, markdown=markdown)
 
-    async def arrange(self, handle, order, remove):
+    async def arrange(self, handle: str, order: _List[str] | None, remove: _List[str] | None) -> dict[str, Any]:
         return await self._call("arrange", handle=handle, order=order, remove=remove)
 
-    async def finish(self, handle, questions, check=True):
+    async def finish(self, handle: str, questions: _List[str] | None, check: bool = True) -> dict[str, Any]:
         if check:  # a daemon from before `check` still takes the call
             return await self._call("finish", handle=handle, questions=questions)
         return await self._call("finish", handle=handle, questions=questions, check=False)
 
-    async def list(self):
+    async def list(self) -> _List[dict[str, Any]]:
         return await self._call("list")
 
-    async def source(self, wid):
+    async def source(self, wid: str) -> str:
         return await self._call("source", wid=wid)
 
-    async def preview(self, handle, slides=None, short=360):
+    async def preview(self, handle: str, slides: _List[str] | None = None, short: int = 360) -> dict[str, Any]:
         return await self._call("preview", handle=handle, slides=slides, short=short)
 
-    async def export(self, handle, path="", format="mp4", max_mb=0):
+    async def export(self, handle: str, path: str = "", format: str = "mp4", max_mb: float = 0) -> dict[str, Any]:
         # Rendering takes a while: about a tenth of the video's length, plus waiting for the voice.
         return await self._call("export", http_timeout=EXPORT_WAIT_S + 900, handle=handle, path=path, format=format, max_mb=max_mb)
 
@@ -618,12 +658,10 @@ def _end_times(w) -> dict[str, float]:
     last paragraph (the player reveals all once the narration is over) and before the next slide
     starts coming in, SCENE_LEAD before its first word. Pictures are taken by `revealedAt` in
     timeline.js, the same rule on the page's own timeline; this is the estimate from here."""
-    from .export import EMPTY, SCENE_LEAD, _estimate, slide_starts, timeline, timeline_total
-
     starts = slide_starts(w)
     spoken: dict[str, float] = {}  # slide id -> when its last paragraph ends
     for t, slide, say in timeline(w):
-        spoken[slide.id] = t + _estimate(say)
+        spoken[slide.id] = t + estimate_say(say)
     order = [sl.id for sl in w.slides]
     total = timeline_total(w)
     out = {}
@@ -667,7 +705,7 @@ def export_path(title: str, root: str | None, path: str, format: str) -> Path:
 
 
 def mmss(seconds: float | None) -> str:
-    s = int(round(seconds or 0))
+    s = round(seconds or 0)
     return f"{s // 60}:{s % 60:02d}"
 
 

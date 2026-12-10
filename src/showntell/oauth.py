@@ -149,7 +149,7 @@ async def _public_address(host: str) -> str:
         infos = await asyncio.get_running_loop().getaddrinfo(host, 443, type=socket.SOCK_STREAM)
     except OSError:
         raise ValueError(f"{host} does not resolve") from None
-    ips = [ipaddress.ip_address(info[4][0].split("%")[0]) for info in infos]
+    ips = [ipaddress.ip_address(str(info[4][0]).split("%")[0]) for info in infos]
     if not ips or not all(public_ip(ip) for ip in ips):
         raise ValueError(f"{host} is not a public address")
     return str(ips[0])
@@ -240,7 +240,7 @@ class AuthServer:
                 try:
                     doc, keep = await self.fetch(client_id)
                     client = client_from_metadata(client_id, doc)
-                except Exception as e:  # noqa: BLE001 - any failure means an unknown client
+                except Exception as e:
                     log.warning("client metadata document %s refused: %s", client_id[:200], e)
                     keep = METADATA_RETRY_S
             self._remember(client_id, client, keep)
@@ -474,7 +474,7 @@ def routes(server: AuthServer) -> list:
         )
 
     sdk = create_auth_routes(
-        server,  # type: ignore[arg-type]
+        server,  # ty: ignore[invalid-argument-type]
         AnyHttpUrl(server.issuer),
         client_registration_options=ClientRegistrationOptions(enabled=True),
         revocation_options=RevocationOptions(enabled=True),

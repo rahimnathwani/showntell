@@ -19,6 +19,7 @@ def parse_tree(body: str, attrs: dict) -> tuple[dict, list[str]]:
             continue
         raw = raw.rstrip()
         m = TREE_RE.match(raw)
+        assert m is not None
         lead, rest = m.group(1), m.group(2).strip()
         if re.match(r"^[\s│|]*[├└`]", raw):  # drawn by `tree`
             depth = len(re.findall(r"[│|]\s{1,3}|\s{4}", lead)) + 1

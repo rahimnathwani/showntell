@@ -310,17 +310,16 @@ async def test_an_open_player_stops_when_its_session_ends(srv, voiced):
 
     async with mcp_as(srv, "alice@example.com") as alice:
         handle, wid = (r := await start(alice))["handle"], wid_of(r["handle"])
-        async with browser_as(srv, "alice@example.com") as (c, _):
-            async with c.stream("GET", f"/w/{wid}/events") as stream:
-                lines = stream.aiter_lines()
-                assert (await anext(lines)).startswith("data: ")
-                srv.store.hosted.identity.sessions.end(c.cookies[SESSION_COOKIE])  # signed out in another tab
-                await alice.call_tool("add_slides", {"handle": handle, "markdown": "## More\n\nAnother slide here.\n"})
+        async with browser_as(srv, "alice@example.com") as (c, _), c.stream("GET", f"/w/{wid}/events") as stream:
+            lines = stream.aiter_lines()
+            assert (await anext(lines)).startswith("data: ")
+            srv.store.hosted.identity.sessions.end(c.cookies[SESSION_COOKIE])  # signed out in another tab
+            await alice.call_tool("add_slides", {"handle": handle, "markdown": "## More\n\nAnother slide here.\n"})
 
-                async def drain() -> list[str]:
-                    return [x async for x in lines if x.startswith("data: ")]
+            async def drain() -> list[str]:
+                return [x async for x in lines if x.startswith("data: ")]
 
-                assert await asyncio.wait_for(drain(), 5) == []  # ended without sending the change
+            assert await asyncio.wait_for(drain(), 5) == []  # ended without sending the change
 
 
 async def test_sharing_with_the_company(srv, voiced):
@@ -529,15 +528,18 @@ async def test_posts_need_the_csrf_token_and_same_origin(srv):
 
 
 async def test_two_users_speech_interleaves_through_the_store(tmp_path, idle_narrator, free_port):
-    async with running(tmp_path, free_port, idle_narrator) as s:
-        async with mcp_as(s, "alice@example.com") as alice, mcp_as(s, "bob@example.com") as bob:
-            long = OPENING + "\n".join(f"\nParagraph {i} of a long one.\n" for i in range(6))
-            await alice.call_tool("start_walkthrough", {"title": "Long"})
-            ha = (await alice.call_tool("list_walkthroughs", {})).structured_content["walkthroughs"][0]["handle"]
-            await s.service.add(ha, long, user=User("showntell-dev-login", "alice@example.com", "alice@example.com"))
-            await bob.call_tool("start_walkthrough", {"title": "Short"})
-            hb = (await bob.call_tool("list_walkthroughs", {})).structured_content["walkthroughs"][0]["handle"]
-            await s.service.add(hb, "# Short\n\nBob's opening.\n", user=User("showntell-dev-login", "bob@example.com", "bob@example.com"))
+    async with (
+        running(tmp_path, free_port, idle_narrator) as s,
+        mcp_as(s, "alice@example.com") as alice,
+        mcp_as(s, "bob@example.com") as bob,
+    ):
+        long = OPENING + "\n".join(f"\nParagraph {i} of a long one.\n" for i in range(6))
+        await alice.call_tool("start_walkthrough", {"title": "Long"})
+        ha = (await alice.call_tool("list_walkthroughs", {})).structured_content["walkthroughs"][0]["handle"]
+        await s.service.add(ha, long, user=User("showntell-dev-login", "alice@example.com", "alice@example.com"))
+        await bob.call_tool("start_walkthrough", {"title": "Short"})
+        hb = (await bob.call_tool("list_walkthroughs", {})).structured_content["walkthroughs"][0]["handle"]
+        await s.service.add(hb, "# Short\n\nBob's opening.\n", user=User("showntell-dev-login", "bob@example.com", "bob@example.com"))
     texts = [idle_narrator._q.get_nowait()[2].spoken.text for _ in range(idle_narrator.backlog())]
     assert "Bob's opening" in texts[1], texts[:3]
 
@@ -614,20 +616,22 @@ async def test_walkthroughs_in_progress_and_stored_are_limited(tight):
 
 
 async def test_storage_is_limited(tmp_path, narrator, free_port):
-    async with running(tmp_path, free_port, narrator, limits=Limits(storage_gb=1e-9)) as s:
-        async with mcp_as(s, "alice@example.com") as alice:
-            await start(alice)
-            r = await alice.call_tool("start_walkthrough", {"title": "Second"})
-            assert r.is_error and "GB" in text(r)
+    async with running(tmp_path, free_port, narrator, limits=Limits(storage_gb=1e-9)) as s, mcp_as(s, "alice@example.com") as alice:
+        await start(alice)
+        r = await alice.call_tool("start_walkthrough", {"title": "Second"})
+        assert r.is_error and "GB" in text(r)
 
 
 async def test_tool_calls_are_rate_limited_per_user(tmp_path, narrator, free_port):
-    async with running(tmp_path, free_port, narrator, limits=Limits(calls_per_min=3)) as s:
-        async with mcp_as(s, "alice@example.com") as alice, mcp_as(s, "bob@example.com") as bob:
-            got = [(await alice.call_tool("list_walkthroughs", {})).is_error for _ in range(4)]
-            assert got == [False, False, False, True]
-            assert "3 tool calls a minute" in text(await alice.call_tool("list_walkthroughs", {}))
-            assert not (await bob.call_tool("list_walkthroughs", {})).is_error
+    async with (
+        running(tmp_path, free_port, narrator, limits=Limits(calls_per_min=3)) as s,
+        mcp_as(s, "alice@example.com") as alice,
+        mcp_as(s, "bob@example.com") as bob,
+    ):
+        got = [(await alice.call_tool("list_walkthroughs", {})).is_error for _ in range(4)]
+        assert got == [False, False, False, True]
+        assert "3 tool calls a minute" in text(await alice.call_tool("list_walkthroughs", {}))
+        assert not (await bob.call_tool("list_walkthroughs", {})).is_error
 
 
 async def test_retention_counts_from_the_last_view(tmp_path):
@@ -676,7 +680,7 @@ async def test_chromium_jobs_share_a_server_wide_limit(srv):
     assert c.slots == 2
     async with c.short(), c.short():
         assert c.busy == 2
-        with pytest.raises(ValueError, match="busy for 0.1 s"):
+        with pytest.raises(ValueError, match=r"busy for 0.1 s"):
             async with c.short(0.1):
                 pass
     assert c.busy == 0

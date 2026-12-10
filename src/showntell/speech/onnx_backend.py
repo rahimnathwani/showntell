@@ -102,8 +102,6 @@ def _threads() -> int:
     env = os.environ.get("SHOWNTELL_THREADS", "")
     if env.isdigit() and int(env) > 0:
         return int(env)
-    try:
-        cpus = len(os.sched_getaffinity(0))  # respects container and taskset limits
-    except AttributeError:  # macOS, Windows
-        cpus = os.cpu_count() or 4
+    getaffinity = getattr(os, "sched_getaffinity", None)
+    cpus = len(getaffinity(0)) if getaffinity is not None else (os.cpu_count() or 4)
     return max(1, min(MAX_THREADS, cpus))

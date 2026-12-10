@@ -214,7 +214,7 @@ def test_mp4_export_through_the_daemon_fits_a_size_limit(walkthrough, tmp_path):
         pytest.skip("ffmpeg not installed")
     from showntell.video import probe
 
-    data, wid = walkthrough
+    _data, wid = walkthrough
     handle, route, auth = handles[wid]
 
     def export(name: str, max_mb: float) -> httpx.Response:

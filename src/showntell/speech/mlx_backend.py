@@ -56,7 +56,9 @@ class MlxBackend(KokoroEngine):
                 raise ValueError(f"unknown voice {voice!r}")
             import mlx.core as mx
 
-            self._voices[voice] = mx.load(str(f))["voice"]  # (510, 1, 256)
+            weights = mx.load(str(f))
+            assert isinstance(weights, dict)
+            self._voices[voice] = weights["voice"]  # (510, 1, 256)
         return self._voices[voice]
 
     def _run(self, ids: list[int], style, speed: float) -> tuple[np.ndarray, np.ndarray]:

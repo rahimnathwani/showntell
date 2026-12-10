@@ -216,12 +216,12 @@ def _parse_plot(body: str, attrs: dict) -> tuple[dict, list[str]]:
                 it["ys"] = [_num(expr.evaluate(node, {**consts, param: x}, funcs, budget, memo)) for x in xs]
     except expr.TooCostly:
         problems.append("its functions call each other too often to work out; write them out more directly")
-        items = [it for it in items if it["kind"] not in ("fn", "shade") or "ys" in it and len(it["ys"]) in (SAMPLES, SHADE_SAMPLES)]
+        items = [it for it in items if it["kind"] not in ("fn", "shade") or ("ys" in it and len(it["ys"]) in (SAMPLES, SHADE_SAMPLES))]
         for it in items:
             it.pop("fn", None)
     for it in items:  # parts the x range leaves out
         lo, hi = (it.get("x"), it.get("x")) if it["kind"] in ("point", "vline") else (it.get("from"), it.get("to"))
-        if lo is not None and (hi < xr[0] or lo > xr[1]):
+        if lo is not None and hi is not None and (hi < xr[0] or lo > xr[1]):
             problems.append(f"`{it['id']}` is outside the x range {xr[0]:g} to {xr[1]:g}, so it is not drawn")
     yr = _range(attrs.get("y"), consts, "y", problems) if attrs.get("y") else None
     if not any(it["kind"] == "fn" for it in items) and not problems:

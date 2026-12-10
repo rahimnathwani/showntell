@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 import re
 
 from showntell.export import MAX_WORDS, phrases, timeline, vtt
@@ -65,7 +66,7 @@ def test_cues_cover_their_words_and_never_overlap():
     ]
     cues = parse_vtt(vtt(w))
     assert cues
-    for (a, z, _), (a2, _, _) in zip(cues, cues[1:], strict=False):
+    for (a, z, _), (a2, _, _) in itertools.pairwise(cues):
         assert z <= a2 + 1e-6 and a < z
     # every word falls inside the cue that holds it
     for start, _, sy in timeline(w):

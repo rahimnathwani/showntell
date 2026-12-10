@@ -145,8 +145,10 @@ class Token:
 
 
 class Backend(Protocol):
-    name: str
-    model_id: str  # part of the audio cache key
+    @property
+    def name(self) -> str: ...
+    @property
+    def model_id(self) -> str: ...  # part of the audio cache key
 
     def load(self) -> None:
         """Load weights and warm up. Called once, on the speech thread."""

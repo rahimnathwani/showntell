@@ -409,17 +409,19 @@ async def test_deleting_ends_an_open_event_stream(service, local_cfg, walk, stor
     while not server.started:
         await asyncio.sleep(0.01)
     try:
-        async with httpx.AsyncClient(base_url=f"http://localhost:{free_port}", timeout=10) as c:
-            async with c.stream("GET", f"/w/{s.w.id}/events") as stream:
-                lines = stream.aiter_lines()
-                assert (await anext(lines)).startswith("data: ")
-                store.delete(s.w.id)
+        async with (
+            httpx.AsyncClient(base_url=f"http://localhost:{free_port}", timeout=10) as c,
+            c.stream("GET", f"/w/{s.w.id}/events") as stream,
+        ):
+            lines = stream.aiter_lines()
+            assert (await anext(lines)).startswith("data: ")
+            store.delete(s.w.id)
 
-                async def drain() -> None:
-                    async for _ in lines:
-                        pass
+            async def drain() -> None:
+                async for _ in lines:
+                    pass
 
-                await asyncio.wait_for(drain(), 5)
+            await asyncio.wait_for(drain(), 5)
         assert not s.subscribers and not store.walk_dir(s.w.id).exists()
     finally:
         server.should_exit = True

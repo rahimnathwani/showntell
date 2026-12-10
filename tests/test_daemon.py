@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import signal
@@ -319,10 +320,8 @@ def fake_daemon_env(cfg, monkeypatch):
     started: list[int] = []
     yield started
     for pid in started:  # never leave a daemon behind
-        try:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
             os.kill(pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            pass
         _reap(pid, 1)
 
 

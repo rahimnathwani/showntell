@@ -112,7 +112,7 @@ class OIDCLogin:
             nxt = local_path(request.query_params.get("next", "/"))
             try:
                 url = await self.provider.login_url(started["state"], started["nonce"], started["verifier"])
-            except Exception as e:  # noqa: BLE001 - the provider is down or misconfigured
+            except Exception as e:
                 log.warning("sign-in provider unavailable: %s", e)
                 return page(
                     "Sign-in unavailable",

@@ -168,6 +168,7 @@ async def _render_range(
 ) -> dict:
     """Frames a..b-1 into one segment file. Returns counts for the speed report."""
     proc = await asyncio.create_subprocess_exec(*_segment_cmd(fps, out, image), stdin=subprocess.PIPE, stderr=subprocess.PIPE)
+    assert proc.stdin is not None and proc.stderr is not None
     shots = 0
     try:
         async with Capturer(url, captions=captions, motion=motion, image=image, browser=browser, only_origin=only_origin) as c:
@@ -228,7 +229,9 @@ async def _render_frames(
                     for t in pending:
                         t.cancel()
                     await asyncio.gather(*pending, return_exceptions=True)
-                    raise failed.exception()
+                    exc = failed.exception()
+                    assert exc is not None
+                    raise exc
             if not quiet:
                 print(file=sys.stderr)
             results = [t.result() for t in tasks]
@@ -297,8 +300,7 @@ FIT_STEPS = [
     ("64 kb/s audio", ["-c:v", "copy", "-b:a", "64k"]),
     (
         "720p picture and 48 kb/s audio",
-        ["-vf", SHORT_720, "-c:v", "libx264", "-preset", PRESET, "-crf", "28", "-tune", "stillimage", "-pix_fmt", "yuv420p"]
-        + ["-b:a", "48k"],
+        ["-vf", SHORT_720, "-c:v", "libx264", "-preset", PRESET, "-crf", "28", "-tune", "stillimage", "-pix_fmt", "yuv420p", "-b:a", "48k"],
     ),
 ]
 
@@ -311,7 +313,7 @@ def fit_size(path: Path, max_bytes: int, work: Path) -> str:
         return ""
     for what, args in FIT_STEPS:
         tmp = work / f"fit{path.suffix}"
-        cmd = ["ffmpeg", "-y", "-loglevel", "error", "-i", str(path), "-map", "0", "-c:a", "aac", "-c:s", "copy"] + args
+        cmd = ["ffmpeg", "-y", "-loglevel", "error", "-i", str(path), "-map", "0", "-c:a", "aac", "-c:s", "copy", *args]
         cmd += ["-map_metadata", "0", "-movflags", "+faststart", str(tmp)]
         r = subprocess.run(cmd, capture_output=True, text=True)
         if r.returncode != 0:

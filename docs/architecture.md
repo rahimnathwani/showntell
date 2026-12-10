@@ -29,20 +29,20 @@ graph TB
 ## Request path
 
 1. **Shim:** `showntell mcp` reads `daemon.json` in the data folder. If no daemon of the same version is healthy, it starts `showntell serve` in the background and waits for `/health`. Its MCP tools forward to the daemon's RPC route with the token from the lockfile.
-2. **Service:** `LocalService` implements the tools. The MCP layer (`server.py`) formats replies, waits for the opening audio with progress notifications, and attaches the guide to the first playable reply.
+2. **Service:** `LocalService` implements the tools backed by `store.py` (using `source_edit.py` for Markdown source surgery). The MCP layer (`mcp_tools.py`, with copy in `copy.py`) formats replies, waits for the opening audio with progress notifications, and attaches the guide to the first playable reply, while `web.py` serves the HTTP, SSE, and RPC routes (`server.py` re-exports both as a compatibility facade).
 3. **Builder:** `format.Parser` turns each chunk into blocks; the chunk end closes open blocks except fences. `build.Builder` turns blocks into slides, reads code from disk or git (`sources.py`), resolves and infers cues, and records problems (see **Builder** below).
-4. **Narrator:** every narration paragraph becomes a speech job. `pronounce.speakable` rewrites code and units into speakable text with a character map back to the display text; the job key is a hash of model, voice, speed and spoken text. One worker thread voices jobs in order of their position in their walkthrough through `WorkerBackend` (a child process running `showntell.speech.worker` that exits after `SHOWNTELL_SPEECH_IDLE` seconds idle and respawns on `start_walkthrough` or the next queued job).
+4. **Narrator:** every narration paragraph becomes a speech job. `pronounce.speakable` (the `pronounce/` package) rewrites code and units into speakable text with a character map back to the display text; the job key is a hash of model, voice, speed and spoken text. One worker thread voices jobs in order of their position in their walkthrough through `WorkerBackend` (a child process running `showntell.speech.worker` that exits after `SHOWNTELL_SPEECH_IDLE` seconds idle and respawns on `start_walkthrough` or the next queued job).
 5. **Events:** each change marks slides as changed; the SSE route coalesces changes for 50 ms and sends only the changed slides plus the slide order.
 
 ## Builder
 
-`build.Builder` holds the state of one walkthrough being written and mixes in two groups of methods kept in their own modules.
+`build.Builder` holds the state of one walkthrough being written and delegates cue resolution and validation checks to pure functions in `cues.py` and `checks.py` (no mixin inheritance or slide mutation).
 
 | Module | Holds |
 |---|---|
 | `build.py` | blocks to slides: headings, narration, shown text, code from disk, diffs, diagrams, images, tables, lists; dispatch of bundled kinds |
-| `cues.py` | `CueResolver`: each cue target to a resolved cue (lines, item, row, node, edge path, image region, code step, whole visual), and cues inferred from names when narration has none |
-| `checks.py` | `Checks`: size findings on code and diffs, findings on each finished slide (narration, cues, reading the screen, reveal order) and on the whole walkthrough (code runs, openings) |
+| `cues.py` | pure cue resolvers (`resolve_cues`, `resolve_pair_cue`, `infer_cues`) mapping each cue target to lines, items, rows, nodes, edge paths, image regions, code steps, or whole visuals, and inferring cues from names when narration has none |
+| `checks.py` | pure validation functions (`check_code_size`, `check_diff_size`, `check_finished_slide`, `check_runs`, etc.) for slide, narration, cue, reveal-order, and walkthrough checks |
 | `mermaid.py` | node ids, labels and edges read from Mermaid source, for cues and edge paths |
 | `icons.py` | the bundled Lucide icons: lookup by name, close names for an unknown one, `:name:` at the start of text |
 | `kinds/` | one module per bundled kind (chart, stat, chat, terminal, tree, svg, drawio, reladraw, memory, plot) and a registry by fence language and slide kind |
@@ -74,7 +74,7 @@ A kind module's default export has `render(slide, body, parts, ctx)`, which draw
 
 ## Findings
 
-Every check, on the server or in the player, produces an `issues.Issue`: a stable code from `issues.CODES`, a severity, the slide, the Markdown line, the message and a fix. Builder findings are returned on the call that caused them. Timing findings (`still_slide`) need audio, so they wait in the session and go out with the next call. The open player posts its findings (layout measured after a slide settles, render and audio errors, waits) to `/w/<id>/report` with the walkthrough's report key; only player codes are accepted from it, and its messages reach the agent marked as untrusted. `server.py` orders replies by severity and folds repeats.
+Every check, on the server or in the player, produces an `issues.Issue`: a stable code from `issues.CODES`, a severity, the slide, the Markdown line, the message and a fix. Builder findings are returned on the call that caused them. Timing findings (`still_slide`) need audio, so they wait in the session and go out with the next call. The open player posts its findings (layout measured after a slide settles, render and audio errors, waits) to `/w/<id>/report` with the walkthrough's report key; only player codes are accepted from it, and its messages reach the agent marked as untrusted. `mcp_tools.py` orders replies by severity and folds repeats.
 
 ## Themes
 
@@ -114,7 +114,7 @@ graph TB
 |---|---|
 | **Page size** | the browser window is the frame's own size (1280x720 for landscape); the device pixel ratio scales it to the output size, so text stays sharp |
 | **Frames** | each worker seeks frame *i* to *i*/fps, screenshots only when the state key changes, and pipes the image into its ffmpeg (image2pipe, x264) |
-| **Sound** | clips from the exported `audio/` folder, placed at their start on the timeline that `export.timeline` shares with `timeline.js` |
+| **Sound** | clips from the exported `audio/` folder, placed at their start on the timeline that `timeline.timeline` shares with `timeline.js` |
 | **Join** | segments concatenated without re-encoding; one metadata tag, the encoder, names showntell and its version |
 | **Check** | the player's and exporter's timeline lengths must agree within 0.05 s, and the file's duration the timeline's within 0.2 s |
 

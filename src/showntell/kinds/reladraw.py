@@ -124,9 +124,8 @@ def _line_count(st: str, children: dict[str, int]) -> int:
     read."""
     words = []
     for w in _unquoted(st).split()[1:]:
-        if w.startswith('"') or w.startswith("(") or re.match(r"^[A-Za-z][\w-]*:", w):
-            if not (ARROW.match(w) or LONE_MARK.match(w)):
-                break
+        if (w.startswith(('"', "(")) or re.match(r"^[A-Za-z][\w-]*:", w)) and not (ARROW.match(w) or LONE_MARK.match(w)):
+            break
         words.append(w)
     at = next((i for i, w in enumerate(words) if ARROW.match(w) and not LONE_MARK.match(w)), None)
     if at is None:

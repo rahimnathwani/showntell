@@ -1195,3 +1195,41 @@ async def test_a_call_that_fails_part_way_leaves_the_walkthrough_as_it_was(servi
     monkeypatch.setattr(build.Builder, "_apply", real)
     out = await service.add(r["handle"], BODY)
     assert out["slides"] == 1 and not [i for i in out["issues"] if i["severity"] == "error"]
+
+
+async def test_store_evicts_oldest_finished_sessions_and_reloads_from_disk(tmp_path, idle_narrator):
+    store = Store(tmp_path / "data", "http://localhost:4799", idle_narrator, max_sessions=2)
+    s1 = store.create("First")
+    s1.add("# First\n\nOpening one.\n")
+    s1.finish(None)
+    s1.w.updated = 100.0
+    s1.save_now()
+
+    s2 = store.create("Second")
+    s2.add("# Second\n\nOpening two.\n")
+    s2.finish(None)
+    s2.w.updated = 200.0
+    s2.save_now()
+
+    s3 = store.create("Third")
+    assert set(store.sessions) == {s2.w.id, s3.w.id}
+
+    # Reloading an evicted walkthrough brings it back from disk (and evicts s2).
+    reloaded = store.get(s1.w.id)
+    assert reloaded is not None and reloaded is not s1
+    assert reloaded.w.title == "First" and reloaded.source.startswith("# First")
+    assert s2.w.id not in store.sessions
+
+
+async def test_store_never_evicts_writing_or_subscribed_sessions(tmp_path, idle_narrator):
+    store = Store(tmp_path / "data", "http://localhost:4799", idle_narrator, max_sessions=2)
+    writing = store.create("Writing")
+    sub = store.create("Subscribed")
+    sub.finish(None)
+    sub.save_now()
+    q = sub.subscribe()
+    try:
+        extra = store.create("Extra")
+        assert set(store.sessions) == {writing.w.id, sub.w.id, extra.w.id}
+    finally:
+        sub.unsubscribe(q)

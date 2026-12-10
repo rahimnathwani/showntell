@@ -62,7 +62,7 @@ def test_cues_reveal_and_file(build, project):
     assert s.kind == "reladraw" and [c["kind"] for c in cues] == ["item", "item", "item", "item", "region", "text"]
     assert cues[1]["id"] == "web.ui" and cues[1]["part"] == "web" and cues[3]["id"] == "store"
     assert not [c for c in codes if c.startswith("cue") or c == "build_cue_order"], codes
-    _, codes, b = last(build, '## B\n\n```reladraw\nnode a "A"\n```\n\nThe [cache](#cache).\n')
+    _, codes, _b = last(build, '## B\n\n```reladraw\nnode a "A"\n```\n\nThe [cache](#cache).\n')
     assert "cue_no_target" in codes
     _, codes, _ = last(build, "## C\n\n```reladraw file=missing.reladraw\n```\n\nNothing.\n", root=project)
     assert "source_error" in codes

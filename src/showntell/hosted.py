@@ -370,13 +370,14 @@ class HostedGuard:
         self.registrations_all = RateLimiter(REGISTRATIONS_PER_MIN_ALL)
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] == "lifespan" and self.on_shutdown:
+        on_shutdown = self.on_shutdown
+        if scope["type"] == "lifespan" and on_shutdown:
 
             async def receive_and_clean():
                 msg = await receive()
                 if msg["type"] == "lifespan.shutdown":
                     try:
-                        self.on_shutdown()
+                        on_shutdown()
                     except Exception:
                         log.exception("cleanup on shutdown failed")
                 return msg

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import logging
 import os
@@ -11,7 +12,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import BinaryIO
+from typing import IO
 
 import numpy as np
 
@@ -23,7 +24,7 @@ log = logging.getLogger("showntell.speech.worker")
 _STOP_TIMEOUT_S = 2.0
 
 
-def _read_exact(stream: BinaryIO, n: int) -> bytes:
+def _read_exact(stream: IO[bytes], n: int) -> bytes:
     """Read exactly `n` bytes from `stream`, raising EOFError if the stream ends early."""
     if n == 0:
         return b""
@@ -50,10 +51,8 @@ def _stop_process(proc: subprocess.Popen | None) -> int | None:
                 proc.stdin.flush()
             except OSError:
                 pass
-            try:
+            with contextlib.suppress(OSError):
                 proc.stdin.close()
-            except OSError:
-                pass
         if proc.poll() is None:
             try:
                 proc.wait(timeout=_STOP_TIMEOUT_S)
@@ -67,10 +66,8 @@ def _stop_process(proc: subprocess.Popen | None) -> int | None:
         return proc.returncode
     finally:
         if proc.stdout is not None:
-            try:
+            with contextlib.suppress(OSError):
                 proc.stdout.close()
-            except OSError:
-                pass
 
 
 def _error_from(msg: dict) -> Exception:
@@ -264,10 +261,8 @@ class _ReportingStatus(Status):
                 return
             self._last_key = key
             self._last_at = now
-        try:
+        with contextlib.suppress(OSError):
             self._emit({"event": "status", "state": state, "detail": detail, "fraction": fraction})
-        except OSError:
-            pass
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -340,10 +335,8 @@ def main(argv: list[str] | None = None) -> None:
             else:
                 send({"ok": False, "error": f"unknown command {cmd!r}", "error_type": "ValueError"})
     finally:
-        try:
+        with contextlib.suppress(OSError):
             proto_out.close()
-        except OSError:
-            pass
 
 
 if __name__ == "__main__":

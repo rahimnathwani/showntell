@@ -31,6 +31,8 @@ log = logging.getLogger("showntell.browser")
 # Playwright's installer, for the headless shell only: `install chromium` also fetches the full
 # Chromium (about 195 MB more), which headless capture never starts.
 INSTALL = [sys.executable, "-m", "playwright", "install", "--only-shell", "chromium"]
+INSTALL_BROWSER = "uvx --from showntell@latest playwright install --only-shell chromium"
+BROWSER_HINT = f"the daemon fetches it in the background once the voice model is ready; to fetch it now, run\n    {INSTALL_BROWSER}"
 PENDING = ("waiting", "downloading")  # coming: features say so and skip
 
 
@@ -157,6 +159,7 @@ def install(state: Browser = STATE, echo=None, low: bool = True) -> None:
     cmd, kw = _low_priority(INSTALL) if low else (INSTALL, {})
     state.set("downloading")  # at once: at background priority the first progress line can take a while
     p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", **kw)
+    assert p.stdout is not None
     tail: collections.deque[str] = collections.deque(maxlen=6)
     for raw in p.stdout:
         line = raw.strip()
@@ -196,7 +199,7 @@ def verify() -> str:
 
         with sync_playwright() as pw:
             pw.chromium.launch().close()
-    except Exception as e:  # noqa: BLE001 - any failure is the answer
+    except Exception as e:
         return explain_launch_error(e)
     return ""
 
@@ -231,7 +234,7 @@ def start(narrator, state: Browser = STATE, idle_s: float = 2.0, idle_cap_s: flo
         log.info("fetching the browser that draws slides (Chromium headless shell, about 100 MB)")
         try:
             install(state)
-        except Exception as e:  # noqa: BLE001 - offline, a proxy, a full disk
+        except Exception as e:
             log.warning("the browser download failed: %s", e)
             state.set("error", f"its download failed ({str(e)[:300]}); showntell tries again when it next starts")
             return

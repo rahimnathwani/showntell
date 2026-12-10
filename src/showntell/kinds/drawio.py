@@ -231,7 +231,7 @@ def _cells(model: ET.Element) -> list[tuple[ET.Element, ET.Element]]:
 def _geometry(e: ET.Element) -> str:
     if e.tag not in GEOMETRY:
         return ""
-    attrs = "".join(f" {k}={quoteattr(e.get(k))}" for k in GEOMETRY[e.tag] if e.get(k) is not None)
+    attrs = "".join(f" {k}={quoteattr(v)}" for k in GEOMETRY[e.tag] if (v := e.get(k)) is not None)
     inner = "".join(_geometry(c) for c in e)
     return f"<{e.tag}{attrs}>{inner}</{e.tag}>"
 
@@ -266,7 +266,7 @@ def parse_drawio(body: str, attrs: dict) -> tuple[dict, list[str]]:
     if isinstance(model, str):
         try:
             model = _xml(_decompress(model))
-        except Exception as e:  # noqa: BLE001 - any failure to unpack is the same problem for the author
+        except Exception as e:
             return vis, [f"page `{name}` could not be decompressed ({type(e).__name__})"]
     cells = _cells(model)
     if not cells:
@@ -287,7 +287,7 @@ def parse_drawio(body: str, attrs: dict) -> tuple[dict, list[str]]:
         if cid is None:
             a.pop("id")
         geo = "".join(_geometry(c) for c in cell)
-        out.append("<mxCell" + "".join(f" {k}={quoteattr(v)}" for k, v in a.items()) + f">{geo}</mxCell>")
+        out.append("<mxCell" + "".join(f" {k}={quoteattr(str(v))}" for k, v in a.items()) + f">{geo}</mxCell>")
         if cid is not None:
             info[cid] = {
                 "parent": cell.get("parent"),
@@ -297,7 +297,7 @@ def parse_drawio(body: str, attrs: dict) -> tuple[dict, list[str]]:
                 "target": cell.get("target"),
                 "label": plain(raw or "", is_html),
             }
-    mattrs = "".join(f" {k}={quoteattr(model.get(k))}" for k in MODEL_ATTRS if model.get(k) is not None)
+    mattrs = "".join(f" {k}={quoteattr(v)}" for k in MODEL_ATTRS if (v := model.get(k)) is not None)
     vis["xml"] = (
         f'<mxfile><diagram id="page" name={quoteattr(name)}><mxGraphModel{mattrs} math="0"><root>'
         + "".join(out)
