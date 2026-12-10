@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.10 (2026-12-10)
+
+- **Idle-exiting speech worker subprocess:** the daemon now runs Kokoro (ONNX or MLX), spaCy, and misaki in a child worker process (`showntell.speech.worker`) that exits after 5 minutes of inactivity, returning ~600 MB–1.1 GB of model and allocator heap memory to the OS while keeping `localhost:4747` links playable (~100–120 MB idle). The worker respawns on demand (and pre-warms when `start_walkthrough` is called), isolates stdout from library output, forwards model download/load progress, recovers from crashes, and exits automatically if the parent daemon dies.
+- **`SHOWNTELL_SPEECH_IDLE`:** configures the idle unload timeout in seconds (default `300`; `0` keeps the voice model loaded). `/health` and `showntell doctor` report `idle` when unloaded.
+
 ## 0.2.9 (2026-12-03)
 
 - **Visual check loop:** `finish_walkthrough` attaches rendered slide thumbnails (up to 8, prioritized by layout findings, similar visuals, and diagrams/drawings) with short reasons so the authoring model can inspect and fix layouts before finishing; `revise_slide` re-checks the revised slide in headless Chromium, clears stale player issues, and returns an updated thumbnail when a problem remains.
