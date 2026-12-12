@@ -19,7 +19,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0   # `diff ... rev=` blocks read commits
-      - uses: rahimnathwani/showntell@v0.2.11
+      - uses: rahimnathwani/showntell@v0.2.12
         with:
           markdown: .showntell/pr.md
 ```

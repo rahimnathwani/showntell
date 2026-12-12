@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.12 (2026-12-11)
 
 - **Hosted mode behind one seam:** `policy.Policy` is local mode; `hosted.Hosted` subclasses it. The store, service, builder, routes and tools ask the policy and no longer branch on the mode or import hosted code. Hosted mode's modules (`access`, `identity`, `oauth`, `oidc`, `authdb`, `signin`) moved into the `showntell.hosted` package.
 - **Removed:** the `showntell.server` compatibility facade; import from `showntell.mcp_tools`, `showntell.web` or `showntell.copy`.
