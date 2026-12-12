@@ -70,7 +70,7 @@ def _hosted_checks(cfg: Config) -> list[tuple[str, str, str]]:
         return [(FAIL, "hosted settings", str(e))]
     rows = []
     if cfg.oidc:
-        from .oidc import issuer_for
+        from .hosted.oidc import issuer_for
 
         issuer = issuer_for(cfg.oidc, cfg.entra_tenant, cfg.oidc_issuer)
         rows.append((OK, "hosted settings", f"sign-in with {cfg.oidc} ({issuer}); MCP at {cfg.base_url}/mcp"))

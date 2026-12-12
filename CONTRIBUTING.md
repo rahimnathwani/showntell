@@ -26,7 +26,10 @@ Run a daemon without a voice model with `uv run showntell serve --speech fake --
 | `src/showntell/mermaid.py` | node ids, labels and edges read from Mermaid source |
 | `src/showntell/kinds/` | bundled kinds (chart, stat, chat, terminal, tree, svg, drawio, reladraw, memory, plot), one module each, and their registry |
 | `src/showntell/store.py` | walkthrough sessions, speech requests, events, persistence |
-| `src/showntell/server.py` | MCP tools, prompts, resources and web routes |
+| `src/showntell/mcp_tools.py`, `copy.py` | MCP tools, prompts and resources, and the agent-facing text they send |
+| `src/showntell/web.py` | web routes, live updates, the player and gallery pages |
+| `src/showntell/policy.py` | `Policy`: what the place showntell runs in allows. Local mode is the base class; core code asks it instead of checking the mode |
+| `src/showntell/hosted/` | hosted mode, all of it: `Hosted(Policy)`, sign-in, the OAuth server, the guard |
 | `src/showntell/app.py` | the daemon: wiring and the request guard |
 | `src/showntell/speech/` | speech backends (MLX, ONNX, fake), the worker queue and audio cache |
 | `src/showntell/pronounce.py` | turning code and units into speakable text |

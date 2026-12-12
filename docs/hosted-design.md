@@ -207,7 +207,7 @@ What phase 1 decided where the design was open, and where it changed the design.
 
 | Piece | Used | Why or why not |
 |---|---|---|
-| **Authorize, token, registration, revocation handlers** | Yes | `AuthServer` in `oauth.py` is their provider |
+| **Authorize, token, registration, revocation handlers** | Yes | `AuthServer` in `hosted/oauth.py` is their provider |
 | **`OAuthClientInformationFull`, the token models** | Yes | |
 | **`get_client` for metadata documents** | Yes | the provider fetches the document there when the client ID is an HTTPS URL; the handlers need nothing else |
 | **Its metadata routes** | No | they leave out `client_id_metadata_document_supported`, `authorization_response_iss_parameter_supported` and the `none` auth method |
@@ -224,7 +224,7 @@ What phase 1 decided where the design was open, and where it changed the design.
 ### The Share control
 
 - **Where:** a "Share…" row in the player's settings menu, on the owner's view only: the page gets `share.js` and `share.css` only when the viewer owns it, so local pages and shared viewers' pages are unchanged. It opens a dialog listing who it is shared with (each with Remove), an address to add, and the company-wide switch.
-- **Checks:** `GET` and `POST /w/{id}/shares`, owner only (404 for anyone else), POSTs behind the CSRF token. Both they and `share_walkthrough` call `LocalService.share_session`, so the shape and domain checks and the wake-up of open streams are the same.
+- **Checks:** `GET` and `POST /w/{id}/shares`, owner only (404 for anyone else), POSTs behind the CSRF token. Both they and `share_walkthrough` call `Hosted.share`, so the shape and domain checks and the wake-up of open streams are the same.
 - **Sign out:** with provider sign-in, the gallery's footer has a Sign out button (`POST /logout`).
 
 ### Left for later

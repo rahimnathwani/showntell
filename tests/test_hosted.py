@@ -26,7 +26,7 @@ from mcp.shared._httpx_utils import create_mcp_http_client
 from showntell import hosted
 from showntell.app import build_app
 from showntell.config import Config, Limits
-from showntell.identity import SESSION_COOKIE, Identity, StubLogin, User
+from showntell.hosted.identity import SESSION_COOKIE, Identity, StubLogin, User
 from showntell.service import LocalService
 from showntell.speech.narrator import Narrator
 from showntell.store import Store
@@ -65,7 +65,7 @@ async def running(tmp_path, port: int, narrator: Narrator, limits: Limits | None
     # Chromium's sandbox needs unprivileged user namespaces, which Ubuntu 24.04 (CI) restricts; the
     # container image keeps it on (docs/self-hosting.md).
     h.chromium_sandbox = sys.platform == "darwin"
-    store = Store(cfg.data_dir, cfg.base_url, narrator, hosted=h)
+    store = Store(cfg.data_dir, cfg.base_url, narrator, policy=h)
     store.loop = asyncio.get_running_loop()
     service = LocalService(store, layout_check=layout_check)
     app = build_app(cfg, service, "rpc-token", time.time())
@@ -306,14 +306,14 @@ async def test_two_users_share_and_unshare(srv, voiced):
 async def test_an_open_player_stops_when_its_session_ends(srv, voiced):
     """A live player re-checks the viewer's session, not only the share: signing out (or the
     session expiring) ends its stream at the next event."""
-    from showntell.identity import SESSION_COOKIE
+    from showntell.hosted.identity import SESSION_COOKIE
 
     async with mcp_as(srv, "alice@example.com") as alice:
         handle, wid = (r := await start(alice))["handle"], wid_of(r["handle"])
         async with browser_as(srv, "alice@example.com") as (c, _), c.stream("GET", f"/w/{wid}/events") as stream:
             lines = stream.aiter_lines()
             assert (await anext(lines)).startswith("data: ")
-            srv.store.hosted.identity.sessions.end(c.cookies[SESSION_COOKIE])  # signed out in another tab
+            srv.store.policy.identity.sessions.end(c.cookies[SESSION_COOKIE])  # signed out in another tab
             await alice.call_tool("add_slides", {"handle": handle, "markdown": "## More\n\nAnother slide here.\n"})
 
             async def drain() -> list[str]:
@@ -344,7 +344,7 @@ async def test_shares_are_checked_for_shape_and_domain(srv):
 
 
 async def test_shares_are_limited_in_count_and_address_length(srv):
-    from showntell.service import MAX_SHARES
+    from showntell.hosted.policy import MAX_SHARES
 
     async with mcp_as(srv, "alice@example.com") as alice:
         handle = (await start(alice))["handle"]
@@ -456,15 +456,15 @@ async def test_the_agent_is_told_to_put_code_in_the_markdown(srv):
 
 
 def test_local_text_is_unchanged_by_the_hosted_overrides():
-    from showntell.server import guide, texts
+    from showntell.copy import guide, texts
 
-    assert texts("link", False)["instructions"] == (hosted_text_dir().parent / "instructions.md").read_text()
+    assert texts("link")["instructions"] == (hosted_text_dir().parent / "instructions.md").read_text()
     assert "On this server" not in guide("landscape")
-    assert "share_walkthrough" not in texts("link", False)["tools"]
+    assert "share_walkthrough" not in texts("link")["tools"]
 
 
 def hosted_text_dir():
-    from showntell.server import TEXT
+    from showntell.copy import TEXT
 
     return TEXT / "hosted"
 
@@ -830,8 +830,8 @@ async def test_a_share_nobody_signs_in_as_is_added_with_a_warning(srv):
 
 
 def test_who_signs_in_comes_from_the_users_table(tmp_path):
-    from showntell.authdb import AuthDB, DBSessions
-    from showntell.identity import signs_in_as
+    from showntell.hosted.authdb import AuthDB, DBSessions
+    from showntell.hosted.identity import signs_in_as
 
     db = AuthDB(tmp_path / "auth.db")
     db.remember(User("https://login.example", "s1", "jdoe@corp.com"), {})

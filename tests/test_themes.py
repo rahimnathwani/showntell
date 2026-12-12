@@ -8,7 +8,7 @@ import re
 import pytest
 
 from showntell import themes
-from showntell.server import render_player
+from showntell.web import render_player
 
 CSS = themes.CSS.read_text()
 

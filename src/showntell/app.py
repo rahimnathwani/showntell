@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 import os
 import secrets
 import socket
 import time
 from http.cookies import SimpleCookie
+from typing import Any
 from urllib.parse import parse_qs, urlparse
 
 import uvicorn
@@ -16,10 +18,11 @@ from mcp.server.transport_security import TransportSecuritySettings
 
 from . import browser, daemon
 from .config import Config
-from .server import add_routes, create_mcp
+from .mcp_tools import create_mcp
 from .service import LocalService
 from .speech import Narrator, Status, WorkerBackend, make_backend
 from .store import Store
+from .web import add_routes
 
 log = logging.getLogger("showntell")
 LOOPBACK_NAMES = {"localhost", "127.0.0.1", "[::1]", "::1"}
@@ -127,21 +130,22 @@ def build_app(cfg: Config, service: LocalService, rpc_token: str, started: float
     """The ASGI app: MCP at /mcp, the web routes, and the guard for the mode."""
     mcp = create_mcp(service, deliver=cfg.deliver)
     add_routes(mcp, service, rpc_token, started, stop=stop)
-    h = service.store.hosted
+    policy = service.store.policy
     hosts = ["127.0.0.1:*", "localhost:*", "[::1]:*"]
     origins = ["http://127.0.0.1:*", "http://localhost:*", "http://[::1]:*"]
-    if h:
-        from .hosted import HostedGuard
+    guard: Any = Guard
+    if cfg.hosted:
+        from .hosted import Hosted, HostedGuard
 
-        mcp._custom_starlette_routes.extend(h.identity.routes())  # sign-in pages and the OAuth endpoints
+        assert isinstance(policy, Hosted)
+        mcp._custom_starlette_routes.extend(policy.identity.routes())  # sign-in pages and the OAuth endpoints
         pub = urlparse(cfg.public_url)
         hosts += [pub.netloc, f"{pub.hostname}:*"]
         origins.append(f"{pub.scheme}://{pub.netloc}")
+        guard = functools.partial(HostedGuard, hosted=policy)
     security = TransportSecuritySettings(enable_dns_rebinding_protection=True, allowed_hosts=hosts, allowed_origins=origins)
     inner = mcp.streamable_http_app(streamable_http_path="/mcp", transport_security=security, host=cfg.host)
-    if h:
-        return HostedGuard(inner, cfg, h, on_shutdown=cleanup)
-    return Guard(inner, cfg, on_shutdown=cleanup)
+    return guard(inner, cfg, on_shutdown=cleanup)
 
 
 def serve(cfg: Config) -> None:
@@ -176,7 +180,7 @@ def serve(cfg: Config) -> None:
 
         h = hosted.build(cfg)
     store = Store(
-        cfg.data_dir, cfg.base_url, narrator, default_voice=cfg.voice, open_browser=cfg.open_browser, link_suffix=suffix, hosted=h
+        cfg.data_dir, cfg.base_url, narrator, default_voice=cfg.voice, open_browser=cfg.open_browser, link_suffix=suffix, policy=h
     )
     service = LocalService(store, layout_check=cfg.finish_check)
     rpc_token = secrets.token_urlsafe(24)

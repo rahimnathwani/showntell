@@ -1,28 +1,34 @@
 """Hosted mode: one server for a company, behind sign-in (docs/hosted-design.md).
 
-Everything here is used only with `SHOWNTELL_MODE=hosted`. `check_config` refuses to start on
-unsafe settings; `Hosted` carries what the store, service and routes need (limits, identity,
-the internal URL headless Chromium uses); `HostedGuard` sits in front of every route.
+This package is hosted mode, all of it, used only with `SHOWNTELL_MODE=hosted`. The rest of
+showntell reaches it through one object: `Hosted` (policy.py), a `showntell.policy.Policy` that
+`app.serve` hands to the store. Here: `check_config` refuses to start on unsafe settings, `build`
+makes the `Hosted` for a config, and `HostedGuard` sits in front of every route.
+
+| Module | Holds |
+|---|---|
+| `policy.py` | `Hosted`: owners, shares, limits, the Chromium slots, its own routes and tool |
+| `access.py` | who may view or change a walkthrough |
+| `identity.py` | users, browser sessions, the dev login |
+| `signin.py`, `oidc.py` | sign-in with the company's provider |
+| `oauth.py`, `authdb.py` | the OAuth server MCP clients authorize against, and its database |
 """
 
 from __future__ import annotations
 
-import asyncio
-import collections
-import contextlib
-import functools
 import ipaddress
 import json
 import logging
 import re
 import secrets
 import time
-from dataclasses import dataclass, field
-from pathlib import Path
 from urllib.parse import urlparse
 
-from .config import Config, Limits
-from .identity import SCOPE_KEY, BrowserSession, Identity, StubLogin, User
+from ..config import Config
+from .identity import SCOPE_KEY, Identity, StubLogin, User
+from .policy import Chromium, Export, Hosted, RateLimiter, say, user_of
+
+__all__ = ["CSP", "Chromium", "Export", "Hosted", "HostedGuard", "RateLimiter", "build", "check_config", "say", "user_of"]
 
 log = logging.getLogger("showntell.hosted")
 
@@ -44,30 +50,10 @@ OPEN_PATHS = ("/static/", "/health", "/dev/login", "/login", "/oidc/", "/oauth/c
 # The OAuth endpoints MCP clients call directly: form posts from other origins, no session, no CSRF.
 OAUTH_PATHS = ("/authorize", "/token", "/register", "/revoke")
 PAGE_RE = re.compile(r"^/(w/[A-Za-z0-9_-]{16,64}/?)?$")  # the gallery and the player: worth a sign-in redirect
-WRITING_STALE_S = 3600.0
 REGISTRATIONS_PER_MIN = 10  # per client address
 REGISTRATIONS_PER_MIN_ALL = 120  # server-wide
 MCP_BODY_MAX = 4 * 1024 * 1024  # the SDK's own cap, applied before the body is read into memory
-PROXY_HEADERS = (
-    "x-forwarded-for",
-    "forwarded",
-    "x-real-ip",
-)  # any of them: the request came through a proxy  # a walkthrough untouched this long no longer counts as in progress
-
-
-@functools.cache
-def _texts() -> dict:
-    p = Path(__file__).parent / "text" / "hosted" / "replies.json"
-    return json.loads(p.read_text(encoding="utf-8")) if p.is_file() else {}
-
-
-def say(name: str, default: str, **kw) -> str:
-    """Agent-facing hosted-mode text from text/hosted/replies.json."""
-    template = _texts().get(name, default)
-    try:
-        return template.format(**kw)
-    except (KeyError, IndexError):
-        return default.format(**kw)
+PROXY_HEADERS = ("x-forwarded-for", "forwarded", "x-real-ip")  # any of them: the request came through a proxy
 
 
 def client_address(scope: dict, headers: dict) -> str:
@@ -151,155 +137,6 @@ def dev_emails(cfg: Config) -> list[str]:
 
 def domains(cfg: Config) -> list[str]:
     return [d.strip().lower().lstrip("@") for d in cfg.allowed_domains.split(",") if d.strip()]
-
-
-class RateLimiter:
-    """At most `per_min` events per key in any sliding minute."""
-
-    def __init__(self, per_min: int) -> None:
-        self.per_min = per_min
-        self._hits: dict[tuple, collections.deque] = {}
-
-    def allow(self, key: tuple) -> bool:
-        if self.per_min <= 0:
-            return True
-        now = time.monotonic()
-        q = self._hits.setdefault(key, collections.deque())
-        while q and now - q[0] > 60:
-            q.popleft()
-        if len(q) >= self.per_min:
-            return False
-        q.append(now)
-        return True
-
-
-class Chromium:
-    """The server's headless Chromium pages, `slots` at once. Finish checks and previews are served
-    before waiting exports, and with two slots or more one is theirs alone, so exports can't starve
-    them. Exports run one at a time per user and per walkthrough, and a render that outlives its
-    time limit keeps its slot until its thread ends."""
-
-    def __init__(self, slots: int) -> None:
-        self.slots = max(1, slots)
-        self.export_slots = max(1, self.slots - 1)
-        self.busy = 0  # slots held
-        self.exports = 0  # of them, by exports
-        self.running: set = set()  # user keys and walkthrough ids with an export under way
-        self._waiting: list[tuple[bool, asyncio.Future]] = []  # (is an export, granted), oldest first
-
-    def _grant(self) -> None:
-        while self.busy < self.slots:
-            pick = next((w for w in self._waiting if not w[0]), None)
-            if pick is None and self.exports < self.export_slots:
-                pick = next(iter(self._waiting), None)
-            if pick is None:
-                return
-            self._waiting.remove(pick)
-            self.busy += 1
-            self.exports += pick[0]
-            pick[1].set_result(None)
-
-    def _release(self, export: bool) -> None:
-        self.busy -= 1
-        self.exports -= export
-        self._grant()
-
-    async def _acquire(self, export: bool) -> None:
-        w = (export, asyncio.get_running_loop().create_future())
-        self._waiting.append(w)
-        self._grant()
-        try:
-            await w[1]
-        except BaseException:
-            if w[1].done() and not w[1].cancelled():
-                self._release(export)  # granted just as the wait was given up
-            elif w in self._waiting:
-                self._waiting.remove(w)
-            raise
-
-    @contextlib.asynccontextmanager
-    async def short(self, timeout: float | None = None):
-        """A slot for a finish check or a preview, waiting at most `timeout` seconds for it."""
-        try:
-            await asyncio.wait_for(self._acquire(False), timeout)
-        except TimeoutError:
-            raise ValueError(say("chromium_busy", "The server's browsers stayed busy for {s:g} s; try again shortly.", s=timeout)) from None
-        try:
-            yield
-        finally:
-            self._release(False)
-
-    @contextlib.asynccontextmanager
-    async def exporting(self, keys: tuple):
-        """One export at a time for each of `keys` (the user, the walkthrough), refused at once
-        while one is under way. Yields an `Export` that renders in a slot."""
-        if any(k in self.running for k in keys):
-            raise ValueError(
-                say(
-                    "export_busy",
-                    "Not exported: another export of yours is still running. Wait for it, then call export_walkthrough again.",
-                )
-            )
-        self.running.update(keys)
-        job = Export(self)
-        try:
-            yield job
-        finally:
-            job.then(lambda: self.running.difference_update(keys))
-
-
-class Export:
-    """One export's render: a thread in an export slot. The slot, and the export's keys, stay held
-    until the thread ends, even when the call gave up on it."""
-
-    def __init__(self, chromium: Chromium) -> None:
-        self.chromium = chromium
-        self.thread: asyncio.Future | None = None
-
-    async def run(self, render, timeout: float):
-        """`render()` in a thread, within `timeout` seconds including the wait for a slot."""
-        loop = asyncio.get_running_loop()
-        deadline = loop.time() + timeout
-        await asyncio.wait_for(self.chromium._acquire(True), timeout)
-        self.thread = asyncio.ensure_future(asyncio.to_thread(render))
-        # Past a time limit the render runs on, Chromium and ffmpeg with it: the slot is free only when it ends.
-        self.thread.add_done_callback(lambda t: (t.cancelled() or t.exception(), self.chromium._release(True)))
-        return await asyncio.wait_for(asyncio.shield(self.thread), max(0.0, deadline - loop.time()))
-
-    def then(self, after) -> None:
-        """Call `after` once the render has ended, now if it has or never started."""
-        if self.thread is None or self.thread.done():
-            after()
-        else:
-            self.thread.add_done_callback(lambda _: after())
-
-
-@dataclass
-class Hosted:
-    """What hosted mode adds to the store: limits, who is calling, and how headless Chromium reaches the pages."""
-
-    limits: Limits
-    identity: Identity
-    internal_url: str  # where this process listens, for its own Chromium
-    public_url: str
-    allowed_domains: list[str] = field(default_factory=list)
-    rate: RateLimiter | None = None
-    chromium_sandbox: bool = True  # Chromium's own sandbox for the checks and exports; off only in tests
-    _chromium: Chromium | None = None
-
-    def __post_init__(self) -> None:
-        self.rate = self.rate or RateLimiter(self.limits.calls_per_min)
-
-    @property
-    def chromium(self) -> Chromium:
-        """Chromium pages open at once, server-wide."""
-        if self._chromium is None:
-            self._chromium = Chromium(self.limits.browsers)
-        return self._chromium
-
-    def capture_session(self, owner: User, ttl: float) -> BrowserSession:
-        """A short browser session for the owner, so headless Chromium can open their page."""
-        return self.identity.sessions.create(owner, ttl=ttl)
 
 
 def build(cfg: Config) -> Hosted:
@@ -504,9 +341,3 @@ async def deny(send, status: int, text: str, extra: list | None = None) -> None:
         }
     )
     await send({"type": "http.response.body", "body": body})
-
-
-def user_of(scope_or_request) -> User | None:
-    """The signed-in user the guard put on a request, or None (always None in local mode)."""
-    scope = getattr(scope_or_request, "scope", scope_or_request)
-    return scope.get(SCOPE_KEY) if isinstance(scope, dict) else None

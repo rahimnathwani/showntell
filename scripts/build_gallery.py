@@ -100,7 +100,7 @@ def main() -> None:
         (d for d in OUT.iterdir() if (d / "data.json").is_file()), key=lambda d: (order.index(d.name) if d.name in order else -1, d.name)
     )
     cards = []
-    from showntell.server import render_player
+    from showntell.web import render_player
 
     for d in folders:
         w = _exported(d)

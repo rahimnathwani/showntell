@@ -108,7 +108,7 @@ def export(
             raise SystemExit(f"{out} exists and is not a showntell export; choose an empty folder")
         shutil.rmtree(out)
     (out / "audio").mkdir(parents=True)
-    from .server import render_player
+    from .web import render_player
 
     if copy_static:
         copy_player(out / "static")
@@ -279,7 +279,7 @@ def export_html(data_dir: Path, wid: str, out: Path) -> Path:
     the libraries its slides use. It plays offline and makes no network requests."""
     import tempfile
 
-    from .server import render_player
+    from .web import render_player
 
     with tempfile.TemporaryDirectory() as tmp:
         folder = export(data_dir, wid, Path(tmp) / "w", mp3=True, copy_static=False)

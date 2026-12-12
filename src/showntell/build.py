@@ -18,6 +18,7 @@ from .issues import Issue
 from .kinds.base import catalogue_entry, catalogue_format
 from .mermaid import asks_elk, diagram_type, parse_mermaid
 from .model import FRAMES, MAX_DESCRIPTION, Say, Slide, Walkthrough
+from .policy import LOCAL, Policy
 from .speech.base import contrast_voice, resolve_voice
 from .themes import THEMES
 from .trace import parse_trace
@@ -55,10 +56,10 @@ def _kind_recovery(kind: str) -> str:
 
 
 class Builder:
-    def __init__(self, w: Walkthrough, assets_dir: Path, hosted: bool = False) -> None:
+    def __init__(self, w: Walkthrough, assets_dir: Path, policy: Policy = LOCAL) -> None:
         self.w = w
         self.assets_dir = assets_dir
-        self.hosted = hosted  # hosted mode: nothing is read from the server's disk or fetched from elsewhere
+        self.policy = policy  # whether blocks may read this machine's files, and what to say when not
         self.parser = Parser()
         self.questions_mode = False
         self.pending_old: tuple[Block, sources.Excerpt] | None = None
@@ -81,11 +82,10 @@ class Builder:
         return LIMITS.get(self.w.frame, LIMITS["landscape"])
 
     def _no_disk(self, b: Block, what: str) -> bool:
-        """In hosted mode, refuse a block that would read the server's disk or git; True if refused."""
-        if not self.hosted:
+        """Refuse a block that would read disk or git where the policy keeps files out of reach; True if refused."""
+        if self.policy.files:
             return False
-        from .hosted import say
-
+        say = self.policy.say
         self._issue(
             "source_error",
             say("no_disk_block", "Line {line}: {what} cannot be read on this server.", line=b.line, what=what),
@@ -772,9 +772,8 @@ class Builder:
 
     def _image(self, b: Block) -> None:
         src, alt = b.attrs["src"], b.attrs.get("alt", "")
-        if self.hosted:  # no files from disk, and nothing fetched from elsewhere (img-src blocks it too)
-            from .hosted import say
-
+        if not self.policy.files:  # no files from disk, and nothing fetched from elsewhere
+            say = self.policy.say
             self._issue(
                 "image_error",
                 say("no_images", "Line {line}: images are off on this server.", line=b.line),

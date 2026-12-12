@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **Hosted mode behind one seam:** `policy.Policy` is local mode; `hosted.Hosted` subclasses it. The store, service, builder, routes and tools ask the policy and no longer branch on the mode or import hosted code. Hosted mode's modules (`access`, `identity`, `oauth`, `oidc`, `authdb`, `signin`) moved into the `showntell.hosted` package.
+- **Removed:** the `showntell.server` compatibility facade; import from `showntell.mcp_tools`, `showntell.web` or `showntell.copy`.
+- **CI:** the type check runs on macOS, where MLX is installed and every import resolves.
+
 ## 0.2.11 (2026-12-10)
 
 - **Python core modularization & type safety:** added static type checking (`ty check src/showntell`) to dev dependencies and CI, expanded `ruff` lint checks, parameterized container fields and domain exceptions in `model.py`, and resolved type diagnostics across the codebase.

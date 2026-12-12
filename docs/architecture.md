@@ -29,7 +29,7 @@ graph TB
 ## Request path
 
 1. **Shim:** `showntell mcp` reads `daemon.json` in the data folder. If no daemon of the same version is healthy, it starts `showntell serve` in the background and waits for `/health`. Its MCP tools forward to the daemon's RPC route with the token from the lockfile.
-2. **Service:** `LocalService` implements the tools backed by `store.py` (using `source_edit.py` for Markdown source surgery). The MCP layer (`mcp_tools.py`, with copy in `copy.py`) formats replies, waits for the opening audio with progress notifications, and attaches the guide to the first playable reply, while `web.py` serves the HTTP, SSE, and RPC routes (`server.py` re-exports both as a compatibility facade).
+2. **Service:** `LocalService` implements the tools backed by `store.py` (using `source_edit.py` for Markdown source surgery). The MCP layer (`mcp_tools.py`, with copy in `copy.py`) formats replies, waits for the opening audio with progress notifications, and attaches the guide to the first playable reply, while `web.py` serves the HTTP, SSE, and RPC routes.
 3. **Builder:** `format.Parser` turns each chunk into blocks; the chunk end closes open blocks except fences. `build.Builder` turns blocks into slides, reads code from disk or git (`sources.py`), resolves and infers cues, and records problems (see **Builder** below).
 4. **Narrator:** every narration paragraph becomes a speech job. `pronounce.speakable` (the `pronounce/` package) rewrites code and units into speakable text with a character map back to the display text; the job key is a hash of model, voice, speed and spoken text. One worker thread voices jobs in order of their position in their walkthrough through `WorkerBackend` (a child process running `showntell.speech.worker` that exits after `SHOWNTELL_SPEECH_IDLE` seconds idle and respawns on `start_walkthrough` or the next queued job).
 5. **Events:** each change marks slides as changed; the SSE route coalesces changes for 50 ms and sends only the changed slides plus the slide order.
@@ -151,15 +151,18 @@ Voice models live in the Hugging Face cache (`~/.cache/huggingface`).
 
 ## Hosted mode
 
-With `SHOWNTELL_MODE=hosted` one server serves several people (docs/hosted-design.md). `hosted.check_config` refuses unsafe settings at start; `hosted.HostedGuard` replaces `Guard` and resolves each request to a user through `identity.Identity` (bearer token on `/mcp`, session cookie on pages); `access.py` decides who may view or change a walkthrough. The store, service and routes take that user and check it; in local mode they get none and check nothing. Agent-facing differences live in `text/hosted/`.
+With `SHOWNTELL_MODE=hosted` one server serves several people (docs/hosted-design.md). `hosted.check_config` refuses unsafe settings at start; `hosted.HostedGuard` replaces `Guard` and resolves each request to a user through `identity.Identity` (bearer token on `/mcp`, session cookie on pages); `access.py` decides who may view or change a walkthrough. Agent-facing differences live in `text/hosted/`.
+
+All of it is the `hosted/` package, and the rest of showntell reaches it through one object. `policy.Policy` is local mode: every walkthrough is the one user's, nothing is limited, code is read from disk. `hosted.Hosted` subclasses it with owners, shares, limits, rationed Chromium, and its own routes and tool. `app.serve` picks one and hands it to the store; the store, service, builder, routes and tools ask the policy and never ask which mode they are in. Only `app.py`, `cli.py`, `doctor.py` and `config.py` name hosted mode.
 
 | Module | Holds |
 |---|---|
-| `identity.py` | `User`, browser sessions with CSRF tokens, the `Login` seam and the phase 1 stub login |
-| `access.py` | owner, shared viewer, or nobody |
-| `hosted.py` | startup checks, the CSP, the guard, the rate limiter, and `Hosted`: limits, identity and the internal URL the server's Chromium uses |
-| `oidc.py` | the provider presets, discovery, the code exchange, ID token checks and the rule for who may sign in |
-| `signin.py` | `OIDCLogin`: `/login`, `/oidc/callback`, `/logout` and the consent page |
-| `oauth.py` | `AuthServer`, the provider behind the MCP SDK's authorize, token, registration and revocation handlers; both metadata documents; client ID metadata documents |
-| `authdb.py` | `auth.db`: users, registered clients, pending sign-ins, codes, tokens and sessions, every secret hashed |
+| `hosted/policy.py` | `Hosted`, the policy: access, limits, sharing, the Chromium slots, export to the server, the share routes and `share_walkthrough` |
+| `hosted/identity.py` | `User`, browser sessions with CSRF tokens, the `Login` seam and the phase 1 stub login |
+| `hosted/access.py` | owner, shared viewer, or nobody |
+| `hosted/__init__.py` | startup checks, `build`, the CSP and the guard |
+| `hosted/oidc.py` | the provider presets, discovery, the code exchange, ID token checks and the rule for who may sign in |
+| `hosted/signin.py` | `OIDCLogin`: `/login`, `/oidc/callback`, `/logout` and the consent page |
+| `hosted/oauth.py` | `AuthServer`, the provider behind the MCP SDK's authorize, token, registration and revocation handlers; both metadata documents; client ID metadata documents |
+| `hosted/authdb.py` | `auth.db`: users, registered clients, pending sign-ins, codes, tokens and sessions, every secret hashed |
 

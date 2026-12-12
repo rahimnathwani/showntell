@@ -145,7 +145,7 @@ class Issue(str):
 
     def __getnewargs_ex__(self) -> tuple[tuple, dict]:
         # str's own __getnewargs__ passes only the joined text, which breaks deepcopy and pickle
-        # (hosted mode deep-copies the builder, issues and all, before each add).
+        # (the session deep-copies the builder, issues and all, before each add).
         kw = {"slide": self.slide, "line": self.line, "severity": self.severity, "source": self.source}
         return (self.code, self.message, self.fix), kw
 

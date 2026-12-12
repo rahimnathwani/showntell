@@ -11,7 +11,8 @@ from mcp.server.transport_security import TransportSecuritySettings
 
 from showntell.app import Guard
 from showntell.config import Config
-from showntell.server import add_routes, create_mcp
+from showntell.mcp_tools import create_mcp
+from showntell.web import add_routes
 
 RPC_TOKEN = "rpc-token-for-tests"
 BASE = "http://localhost:4799"

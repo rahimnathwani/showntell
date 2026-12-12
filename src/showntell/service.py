@@ -8,15 +8,14 @@ MCP client shares one daemon and one loaded voice model.
 from __future__ import annotations
 
 import logging
-import re
 import shutil
 import time
 from collections.abc import Callable
-from pathlib import Path
 from typing import Any, Protocol
 
 from .issues import as_dict
 from .model import NotFoundError
+from .policy import Run
 from .store import UNKNOWN_HANDLE, Store, check_questions
 from .timeline import EMPTY, SCENE_LEAD, estimate_say, narration_seconds, slide_starts, timeline, timeline_total
 
@@ -68,43 +67,12 @@ class LocalService:
         description: str = "",
         user=None,
     ) -> dict:
-        root = None
-        if self.store.hosted:
-            from .hosted import say
-
-            if project_dir:
-                raise ValueError(say("no_project_dir", "This server cannot read project_dir {given}.", given=project_dir))
-            self._check_room(user)
-        elif project_dir:
-            p = Path(project_dir).expanduser()
-            if not p.is_dir():
-                raise ValueError(f"project_dir {project_dir} is not a folder")
-            root = str(p.resolve())
+        policy = self.store.policy
+        root = policy.project_root(project_dir)
+        policy.check_room(self.store, user)
         s = self.store.create(title, frame, voice, speed, root, theme, description, owner=user)
         self.store.narrator.wake()
         return {"handle": s.handle, "url": s.url, "frame": s.w.frame, "root": root, "voice": s.w.voice, "speech": self.speech_status()}
-
-    def _check_room(self, user) -> None:
-        """Hosted: room for one more walkthrough under the user's limits."""
-        from .hosted import WRITING_STALE_S, say
-
-        assert self.store.hosted is not None
-        lim = self.store.hosted.limits
-        mine = [r for r in self.store.list(10**9, user) if r["role"] == "yours"]
-        recent = time.time() - WRITING_STALE_S
-        writing = [r for r in mine if r["status"] != "finished" and r["updated"] > recent]
-        if len(writing) >= lim.writing:
-            handles = ", ".join(f"{r['title']} ({r['handle']})" for r in writing)
-            raise ValueError(
-                say("writing_limit", "You have {n} walkthroughs in progress, the limit: {handles}.", n=len(writing), handles=handles)
-            )
-        if len(mine) >= lim.walkthroughs:
-            raise ValueError(say("stored_limit", "You have {n} walkthroughs, the limit.", n=len(mine)))
-        used = sum(self.store.size(r["id"]) for r in mine)
-        if used >= lim.storage_gb * 1e9:
-            raise ValueError(
-                say("storage_limit", "Your walkthroughs use {gb:.1f} GB, the limit is {limit:g} GB.", gb=used / 1e9, limit=lim.storage_gb)
-            )
 
     async def add(self, handle: str, markdown: str, user=None) -> dict:
         s = self.store.by_handle(handle, user)
@@ -246,52 +214,8 @@ class LocalService:
     async def share(
         self, handle: str, add: _List[str] | None = None, remove: _List[str] | None = None, company: bool | None = None, user=None
     ) -> dict:
-        """Hosted: change who else may view a walkthrough. Takes effect on their next request,
-        and ends their open live updates when access goes."""
-        from .hosted import say
-
-        if not self.store.hosted:
-            raise ValueError(
-                say("share_local", "Sharing is for hosted servers; on this machine the link works for anyone who can reach it.")
-            )
-        return self.share_session(self.store.by_handle(handle, user), add, remove, company)
-
-    def share_session(self, s, add: _List[str] | None = None, remove: _List[str] | None = None, company: bool | None = None) -> dict:
-        """The checks and the change behind both `share_walkthrough` and the page's Share control;
-        the caller has already made sure the user owns `s`. All or nothing."""
-        from .hosted import say
-        from .identity import signs_in_as
-
-        h = self.store.hosted
-        assert h is not None
-        allowed = h.allowed_domains
-        shares, seen = list(s.w.shares), set(s.w.shares)
-        before = set(shares)
-        for raw in add or []:
-            email = (raw or "").strip().lower()
-            shown = raw if len(raw or "") <= 80 else raw[:77] + "..."
-            if len(email) > MAX_EMAIL or not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
-                raise ValueError(say("share_bad_email", "{email} is not an email address.", email=shown))
-            if allowed and email.rsplit("@", 1)[1] not in allowed:
-                raise ValueError(say("share_domain", "{email} is outside {domains}.", email=shown, domains=", ".join(allowed)))
-            if email not in seen and email != (s.w.owner.get("email") or "").lower():
-                shares.append(email)
-                seen.add(email)
-        gone = {(x or "").strip().lower() for x in remove or []}
-        shares = [x for x in shares if x not in gone]
-        if len(shares) > MAX_SHARES and len(shares) > len(s.w.shares):
-            raise ValueError(
-                say("share_too_many", "That would share it with {n} people; the limit is {limit}.", n=len(shares), limit=MAX_SHARES)
-            )
-        s.w.shares = shares
-        if company is not None:
-            s.w.company = bool(company)
-        s._changed(set(), meta=True)  # wakes open event streams, which check access again
-        s.save_now()
-        # Added all the same, since people may sign in later; but a share matches the address
-        # someone signs in with, which for Entra is the UPN and can differ from their mail.
-        unknown = [x for x in s.w.shares if x not in before and signs_in_as(h.identity, x) is False]
-        return {"url": s.url, "shares": list(s.w.shares), "company": s.w.company, "unknown": unknown}
+        """Change who else may view a walkthrough, where the policy has sharing."""
+        return self.store.policy.share(self.store.by_handle(handle, user), add, remove, company)
 
     async def _check_layout(
         self, s, shoot: _List[str] | tuple[str, ...] = (), shots: dict | None = None, reasons: dict | None = None
@@ -310,12 +234,13 @@ class LocalService:
         ends = _end_times(s.w)
         if not ends:
             return "", ""
-        limit = self.store.hosted.limits.check_s if self.store.hosted else LAYOUT_CHECK_S
+        policy = self.store.policy
+        limit = policy.check_s or LAYOUT_CHECK_S
         by_id = {sl.id: sl for sl in s.w.slides}
         shoot_set = set(shoot)
 
         async def run() -> None:
-            async with self._browser(), Capturer(**self._capture_target(s, limit), short=360) as c:
+            async with policy.browser(), Capturer(**policy.capture_target(s, limit), short=360) as c:
                 assert c.page is not None
                 for i, sid in enumerate(list(ends)[:LAYOUT_CHECK_MAX]):
                     before = len(await c.page.evaluate("window.__showntell.findings || []"))
@@ -362,13 +287,14 @@ class LocalService:
         ends = _end_times(s.w)
         if sid not in ends:
             return [], None
-        limit = min(15.0, self.store.hosted.limits.check_s if self.store.hosted else LAYOUT_CHECK_S)
+        policy = self.store.policy
+        limit = min(15.0, policy.check_s or LAYOUT_CHECK_S)
         found: list[dict] = []
         png: bytes | None = None
 
         async def run() -> None:
             nonlocal png
-            async with self._browser(limit), Capturer(**self._capture_target(s, limit), short=360) as c:
+            async with policy.browser(limit), Capturer(**policy.capture_target(s, limit), short=360) as c:
                 assert c.page is not None
                 await c.seek_slide(sid, measure=True)
                 png = await c.shot()
@@ -384,28 +310,6 @@ class LocalService:
         thumb = {"id": sid, "png": base64.b64encode(png).decode()} if png else None
         return found, thumb
 
-    def _browser(self, timeout: float | None = None):
-        """Hosted: one of the server's few Chromium slots, held for the whole job; waits at most `timeout` s for it."""
-        import contextlib
-
-        return self.store.hosted.chromium.short(timeout) if self.store.hosted else contextlib.nullcontext()
-
-    def _capture_target(self, s, ttl: float) -> dict:
-        """Where headless Chromium opens a walkthrough. Hosted: this process's own address with a
-        short session for the owner, and nothing loaded from any other origin."""
-        h = self.store.hosted
-        if not h:
-            return {"url": s.url}
-        from .identity import SESSION_COOKIE, User
-
-        session = h.capture_session(User.from_owner(s.w.owner), ttl + 30)
-        return {
-            "url": f"{h.internal_url}/w/{s.w.id}/",
-            "cookie": (SESSION_COOKIE, session.id),
-            "only_origin": True,
-            "sandbox": h.chromium_sandbox,
-        }
-
     async def preview(self, handle: str, slides: _List[str] | None = None, short: int = 360, user=None) -> dict:
         """Pictures of slides as the viewer sees them once fully revealed, for the agent to check."""
         import asyncio
@@ -420,13 +324,14 @@ class LocalService:
         unknown = [x for x in (slides or []) if x not in ends]
         if len(want) > PREVIEW_MAX:
             want = want[-PREVIEW_MAX:] if not slides else want[:PREVIEW_MAX]
-        limit = h.limits.check_s if (h := self.store.hosted) else None
+        policy = self.store.policy
+        limit = policy.check_s
         try:
             if not want:
                 shots = []
             else:
-                async with self._browser(limit):
-                    t = self._capture_target(s, limit or 0)
+                async with policy.browser(limit):
+                    t = policy.capture_target(s, limit or 0)
                     shoot = capture_slides_async(t.pop("url"), want, short=short, measure=True, **t)
                     shots = await (asyncio.wait_for(shoot, limit) if limit else shoot)
         except CaptureUnavailable as e:
@@ -454,16 +359,12 @@ class LocalService:
     ) -> dict:
         """Write the walkthrough to a file the agent can attach: an MP4, or one HTML page that plays
         offline. A relative or empty `path` is in the project folder. Waits for the narration first.
-        Hosted: the file stays on the server, in the walkthrough's folder, for its owner to download,
-        and each user and walkthrough has one export under way at a time."""
-        h = self.store.hosted
-        if not h:
-            return await self._export(handle, path, format, max_mb, wait_s, user)
+        Where it is saved, and how many run at once, are the policy's."""
         s = self.store.by_handle(handle, user)
-        async with h.chromium.exporting(((s.w.owner.get("iss"), s.w.owner.get("sub")), s.w.id)) as job:
-            return await self._export(handle, path, format, max_mb, wait_s, user, job=job)
+        async with self.store.policy.exporting(s.w) as run:
+            return await self._export(s, path, format, max_mb, wait_s, run)
 
-    async def _export(self, handle: str, path: str, format: str, max_mb: float, wait_s: float | None, user, job=None) -> dict:
+    async def _export(self, s, path: str, format: str, max_mb: float, wait_s: float | None, run: Run) -> dict:
         import asyncio
         import functools
 
@@ -471,19 +372,10 @@ class LocalService:
         from .video import render_mp4
 
         wait_s = EXPORT_WAIT_S if wait_s is None else wait_s
-        s = self.store.by_handle(handle, user)
+        policy = self.store.policy
         if format not in ("mp4", "html"):
             raise ValueError("format must be mp4 or html")
-        h = self.store.hosted
-        if h:
-            from .hosted import say
-
-            if path:
-                raise ValueError(say("no_export_path", "This server cannot save to {given}.", given=path))
-            out = self.store.walk_dir(s.w.id) / "exports" / f"{_slug(s.w.title)}.{format}"
-            out.parent.mkdir(parents=True, exist_ok=True)
-        else:
-            out = export_path(s.w.title, s.w.root, path, format)
+        out = policy.export_path(self.store, s.w, path, format)
         says = [x for sl in s.w.slides for x in sl.says if x.text]
         if not says:
             raise ValueError("nothing to export yet: the walkthrough has no narration")
@@ -503,16 +395,12 @@ class LocalService:
                 await asyncio.sleep(0.5)
         s.save_now()  # the exporters read the saved state
         data_dir = self.store.data_dir
-        # Hosted: one browser, no requests beyond the export's own server, and a time limit.
-        hosted_kw = {"workers": 1, "only_origin": True, "sandbox": h.chromium_sandbox} if h else {}
         try:
             if format == "mp4":
-                render = functools.partial(render_mp4, data_dir, s.w.id, out, quiet=True, max_bytes=int(max_mb * 1e6), **hosted_kw)
-                if h:
-                    assert job is not None
-                    r = await job.run(render, h.limits.export_min * 60)
-                else:
-                    r = await asyncio.to_thread(render)
+                render = functools.partial(
+                    render_mp4, data_dir, s.w.id, out, quiet=True, max_bytes=int(max_mb * 1e6), **policy.render_options()
+                )
+                r = await run(render)
                 shrunk, errors = r["shrunk"], r["errors"]
             else:
                 await asyncio.to_thread(export_html, data_dir, s.w.id, out)
@@ -523,15 +411,12 @@ class LocalService:
                     raise SystemExit(f"the page is {size / 1e6:.1f} MB, over the {max_mb:g} MB limit; export an MP4 instead")
         except SystemExit as e:  # the exporters stop the command line this way
             raise ValueError(str(e)) from None
-        except TimeoutError:
-            limit_min = h.limits.export_min if h else 0
-            raise ValueError(f"the export took over {limit_min:g} minutes") from None
         finally:
-            if s.deleted and h:  # deleted while rendering: leave nothing of it behind
+            if s.deleted:  # deleted while rendering: leave nothing of it behind
                 shutil.rmtree(self.store.walk_dir(s.w.id), ignore_errors=True)
         if s.deleted:
             raise NotFoundError(UNKNOWN_HANDLE)
-        extra = {"download": f"{s.store.base_url}/w/{s.w.id}/exports/{out.name}"} if h else {}
+        extra = policy.export_result(self.store, s.w, out)
         return {
             **extra,
             "path": str(out),
@@ -634,8 +519,6 @@ class RemoteService:
 
 RPC_METHODS = {"start", "add", "playable", "revise", "insert", "arrange", "finish", "list", "source", "preview", "export"}
 EXPORT_WAIT_S = 300.0  # for the narration to finish voicing before an export
-MAX_SHARES = 100  # people one walkthrough is shared with, by address; beyond that, the whole company
-MAX_EMAIL = 254  # characters in an address (RFC 5321)
 PREVIEW_MAX = 12
 LAYOUT_CHECK_MAX = 60  # slides drawn by the finish-time layout check
 LAYOUT_CHECK_S = 25.0
@@ -674,34 +557,6 @@ def _end_times(w) -> dict[str, float]:
         # every cue has fired.
         out[sid] = lo + min(0.1, (hi - lo) / 2) if hi > lo else max(start, end - 0.05)
     return out
-
-
-def _slug(title: str) -> str:
-    return re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:60].strip("-") or "walkthrough"
-
-
-def export_path(title: str, root: str | None, path: str, format: str) -> Path:
-    """Where an export goes: `path` (relative ones inside the project folder), else a file named
-    after the title in the project folder. The suffix must match the format."""
-    if path:
-        p = Path(path).expanduser()
-        if not p.is_absolute():
-            if not root:
-                raise ValueError("a relative path needs a project folder; pass an absolute path")
-            p = Path(root) / p
-    else:
-        if not root:
-            raise ValueError("no project folder to save in; pass an absolute path")
-        p = Path(root) / f"{_slug(title)}.{format}"
-    p = p.resolve()
-    want = (".mp4",) if format == "mp4" else (".html", ".htm")
-    if p.suffix.lower() not in want:
-        raise ValueError(f"path must end in {want[0]} for format {format}")
-    if p.is_dir():
-        raise ValueError(f"{p} is a folder")
-    if not p.parent.is_dir():
-        raise ValueError(f"folder {p.parent} does not exist")
-    return p
 
 
 def mmss(seconds: float | None) -> str:

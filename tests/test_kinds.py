@@ -141,6 +141,6 @@ def test_every_catalogue_example_builds_cleanly(build, project, k):
 
 
 def test_catalogue_is_a_resource(tmp_path):
-    from showntell.server import TEXT
+    from showntell.copy import TEXT
 
     assert json.loads((TEXT / "kinds.json").read_text())["kinds"]

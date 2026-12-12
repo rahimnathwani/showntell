@@ -26,14 +26,15 @@ from mcp.client.streamable_http import streamable_http_client
 from mcp.shared._httpx_utils import create_mcp_http_client
 from mcp.shared.auth import AuthorizationCodeResult, OAuthClientInformationFull, OAuthClientMetadata, OAuthToken
 
-from showntell import hosted, oauth
+from showntell import hosted
 from showntell.app import build_app
-from showntell.authdb import AuthDB, DBSessions, digest
 from showntell.config import Config
-from showntell.identity import Identity, User
-from showntell.oidc import Provider, SignInRefused, check_claims
+from showntell.hosted import oauth
+from showntell.hosted.authdb import AuthDB, DBSessions, digest
+from showntell.hosted.identity import Identity, User
+from showntell.hosted.oidc import Provider, SignInRefused, check_claims
+from showntell.hosted.signin import OIDCLogin, local_path
 from showntell.service import LocalService
-from showntell.signin import OIDCLogin, local_path
 from showntell.store import Store
 
 TENANT = "8f2f3c1e-2b0a-4c43-9d55-1a2b3c4d5e6f"
@@ -79,7 +80,7 @@ async def signin_server(tmp_path, narrator, preset="generic", domains=("example.
         h = hosted.Hosted(
             cfg.limits, Identity(login, sessions=DBSessions(db), secure_cookie=False), f"http://127.0.0.1:{sport}", base, list(domains)
         )
-        store = Store(cfg.data_dir, base, narrator, hosted=h)
+        store = Store(cfg.data_dir, base, narrator, policy=h)
         store.loop = asyncio.get_running_loop()
         service = LocalService(store)
         app = build_app(cfg, service, "rpc-token", time.time())
@@ -207,7 +208,7 @@ def test_the_preset_rules_accept_and_name_the_user():
 def test_an_upper_case_entra_tenant_names_entras_issuer(monkeypatch):
     """Entra's discovery document writes the tenant GUID in lower case; an issuer built from an
     upper-case setting never matched it, so every sign-in failed."""
-    from showntell.oidc import issuer_for
+    from showntell.hosted.oidc import issuer_for
 
     monkeypatch.setenv("SHOWNTELL_ENTRA_TENANT", TENANT.upper())
     assert issuer_for("entra", Config().entra_tenant) == ISS
@@ -911,7 +912,7 @@ async def test_two_signed_in_users_see_only_their_own(srv):
 
 
 def test_entra_issuer_and_tenant():
-    from showntell.oidc import issuer_for
+    from showntell.hosted.oidc import issuer_for
 
     assert issuer_for("entra", TENANT) == f"https://login.microsoftonline.com/{TENANT}/v2.0"
     assert issuer_for("generic", issuer="https://id.example.com/") == "https://id.example.com"

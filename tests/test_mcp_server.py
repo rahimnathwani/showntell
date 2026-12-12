@@ -10,7 +10,7 @@ from mcp.client import Client
 
 from showntell import themes
 from showntell.build import LIMITS
-from showntell.server import create_mcp
+from showntell.mcp_tools import create_mcp
 
 OPENING = "# How caching works\n\nEvery request checks a small cache first.\n"
 BODY = "## The lookup {#lookup}\n\n```python\ndef get(self, key):\n    return self._data[key]\n```\n\nIt [returns](#L2) the value.\n"
@@ -127,7 +127,7 @@ def test_shared_roots_become_local_paths(monkeypatch):
 
     from mcp_types import ListRootsResult, Root
 
-    from showntell.server import _roots
+    from showntell.mcp_tools import _roots
 
     def shared(*uris):
         return ListRootsResult(roots=[Root(uri=u) for u in uris])
@@ -443,7 +443,7 @@ async def test_export_path_must_be_inside_a_folder_the_client_shares(service, tm
 
 
 def test_export_path_names_the_file_after_the_title(tmp_path):
-    from showntell.service import export_path
+    from showntell.policy import export_path
 
     assert export_path("Why TLS? A tour!", str(tmp_path), "", "mp4") == tmp_path.resolve() / "why-tls-a-tour.mp4"
     assert export_path("???", str(tmp_path), "", "html") == tmp_path.resolve() / "walkthrough.html"
@@ -478,7 +478,7 @@ async def test_file_delivery_never_offers_the_link(service, tmp_path):
 
 async def test_file_delivery_argument_text_reaches_the_schema(service):
     """The text/file/ wording for an argument replaces the local one in the tool's schema."""
-    from showntell.server import texts
+    from showntell.copy import texts
 
     want = texts("file")["tools"]["start_walkthrough"]["args"]["frame"]
     assert want != texts("link")["tools"]["start_walkthrough"]["args"]["frame"]
@@ -503,7 +503,7 @@ def test_unknown_delivery_mode_is_refused(service):
 
 
 def test_file_texts_override_only_what_mentions_the_link():
-    from showntell.server import texts
+    from showntell.copy import texts
 
     base, file = texts("link"), texts("file")
     assert file["guide"] == base["guide"] and file["prompts"] == base["prompts"]
@@ -536,6 +536,6 @@ async def test_viewer_preferences_injected_locally_not_in_hosted(service, tmp_pa
         msg = text(r)
         assert "## Viewer preferences" in msg and "Prefer Python examples" in msg
     # Hosted mode never reads local preferences.md
-    from showntell.server import _viewer_preferences
+    from showntell.copy import _viewer_preferences
 
     assert _viewer_preferences(tmp_path / "missing") == ""

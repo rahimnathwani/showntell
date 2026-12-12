@@ -105,7 +105,7 @@ class OIDCLogin:
         return f"{name}={value}; Path={path}; HttpOnly; SameSite=Lax; Max-Age={max_age}" + ("; Secure" if self.secure else "")
 
     def routes(self, identity: Identity) -> list:
-        from .hosted import user_of
+        from .policy import user_of
 
         async def login(request: Request) -> Response:
             started = new_login()

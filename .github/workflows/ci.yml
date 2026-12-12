@@ -23,7 +23,6 @@ jobs:
       - run: uv sync --locked
       - run: uv run ruff check src tests scripts action
       - run: uv run ruff format --check src tests scripts action
-      - run: uv run ty check src/showntell
       - run: uv run pytest -m "not mlx and not onnx and not browser"
       - run: node --test tests/js/*.test.js
       - run: uv run playwright install --with-deps --only-shell chromium
@@ -52,6 +51,8 @@ jobs:
         with:
           enable-cache: true
       - run: uv sync --locked
+      # Type check here, not on Linux: only Apple silicon installs mlx, so only here does every import resolve.
+      - run: uv run ty check src/showntell
       - run: uv run pytest -m "not browser and not onnx and not mlx"
       - name: Cache Hugging Face models
         uses: actions/cache@v4

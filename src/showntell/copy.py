@@ -33,12 +33,12 @@ KIND_ALIASES = {
 
 
 @lru_cache(maxsize=4)
-def texts(deliver: str = "link", hosted: bool = False) -> dict[str, Any]:
+def texts(deliver: str = "link", overlay: str = "") -> dict[str, Any]:
     """The agent-facing text. With `deliver="file"` the user cannot open links on this machine
     (the agent runs in a sandbox, or talks to the user through a chat app), so the files in
     text/file/ replace what tells the agent to share the link with what tells it to send a file.
-    A hosted server reads nothing from disk, so text/hosted/ replaces what tells the agent to
-    point at files, git and images."""
+    `overlay` names one more folder applied the same way, after it: a policy's own text
+    (`Policy.overlay`), such as text/hosted/ for a server that reads nothing from disk."""
 
     def load(name: str, default: Any, base: Path = TEXT) -> Any:
         p = base / name
@@ -53,7 +53,7 @@ def texts(deliver: str = "link", hosted: bool = False) -> dict[str, Any]:
         "replies": load("replies.json", {}),
         "prompts": load("prompts.json", {}),
     }
-    for folder in (["file"] if deliver == "file" else []) + (["hosted"] if hosted else []):
+    for folder in (["file"] if deliver == "file" else []) + ([overlay] if overlay else []):
         over = TEXT / folder
         out["instructions"] = load("instructions.md", out["instructions"], over)
         out["replies"] = {**out["replies"], **load("replies.json", {}, over)}
@@ -66,30 +66,31 @@ def texts(deliver: str = "link", hosted: bool = False) -> dict[str, Any]:
     return out
 
 
-def tool_text(name: str, key: str = "description", default: str = "", deliver: str = "link", hosted: bool = False) -> str:
-    return texts(deliver, hosted)["tools"].get(name, {}).get(key, default)
+def tool_text(name: str, key: str = "description", default: str = "", deliver: str = "link", overlay: str = "") -> str:
+    return texts(deliver, overlay)["tools"].get(name, {}).get(key, default)
 
 
-def arg_text(name: str, arg: str, deliver: str = "link", hosted: bool = False) -> str:
-    return texts(deliver, hosted)["tools"].get(name, {}).get("args", {}).get(arg, "")
+def arg_text(name: str, arg: str, deliver: str = "link", overlay: str = "") -> str:
+    return texts(deliver, overlay)["tools"].get(name, {}).get("args", {}).get(arg, "")
 
 
-def reply(name: str, default: str, deliver: str = "link", hosted: bool = False, **kw: Any) -> str:
-    template = texts(deliver, hosted)["replies"].get(name, default)
+def reply(name: str, default: str, deliver: str = "link", overlay: str = "", **kw: Any) -> str:
+    template = texts(deliver, overlay)["replies"].get(name, default)
     try:
         return template.format(**kw)
     except (KeyError, IndexError):
         return default.format(**kw)
 
 
-def guide(frame: str, deliver: str = "link", hosted: bool = False) -> str:
+def guide(frame: str, deliver: str = "link", overlay: str = "") -> str:
     lim = LIMITS.get(frame, LIMITS["landscape"])
-    g = str(texts(deliver, hosted)["guide"])
-    if hosted:  # what this server cannot do comes before the parts of the guide it overrides
-        g = reply("guide_hosted", "", deliver, hosted) + "\n\n" + g
+    g = str(texts(deliver, overlay)["guide"])
+    preface = reply("guide_preface", "", deliver, overlay)
+    if preface:  # what an overlay's server cannot do comes before the parts of the guide it overrides
+        g = preface + "\n\n" + g
     for k, v in {
-        "SEND_LINK": reply("guide_send_link", "", deliver, hosted),
-        "TELL_USER": reply("guide_tell_user", "", deliver, hosted),
+        "SEND_LINK": reply("guide_send_link", "", deliver, overlay),
+        "TELL_USER": reply("guide_tell_user", "", deliver, overlay),
         "FRAME": frame,
         "LINES": lim["lines"],
         "WIDTH": lim["width"],

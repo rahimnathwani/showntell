@@ -15,7 +15,7 @@ pytest.importorskip("playwright.async_api")
 
 from test_hosted import OPENING, mcp_as, running, text, wid_of  # noqa: E402
 
-from showntell.identity import SESSION_COOKIE, User  # noqa: E402
+from showntell.hosted.identity import SESSION_COOKIE, User  # noqa: E402
 from showntell.service import _end_times  # noqa: E402
 
 ALICE = User("showntell-dev-login", "alice@example.com", "alice@example.com")

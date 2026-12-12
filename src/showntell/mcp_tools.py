@@ -24,8 +24,8 @@ from .copy import arg_text as _arg_text
 from .copy import guide as _guide
 from .copy import reply as _reply
 from .copy import tool_text as _tool_text
-from .hosted import user_of
 from .issues import as_dict, line_text, summarize
+from .policy import LOCAL, Policy
 from .service import mmss
 from .speech.base import VOICES, voice_catalogue, voice_misses
 
@@ -95,7 +95,7 @@ def _check_inside(shared: ListRootsResult | None, given: str, what: str) -> None
             )
 
 
-class _McpApp:
+class McpApp:
     """Implements showntell's MCP tools and resources against a `Service`."""
 
     def __init__(self, service: Any, project_dir_default: str | None, deliver: str) -> None:
@@ -103,40 +103,41 @@ class _McpApp:
         self.project_dir_default = project_dir_default
         self.deliver = deliver
         self.by_file = deliver == "file"
-        self.hosted_obj = getattr(getattr(service, "store", None), "hosted", None)
-        self.hosted = self.hosted_obj is not None
+        # The shim's RemoteService has no store: it runs on the user's machine, under the local policy.
+        self.policy: Policy = getattr(getattr(service, "store", None), "policy", LOCAL)
         self.data_dir = getattr(getattr(service, "store", None), "data_dir", None)
 
     def reply(self, name: str, default: str, **kw: Any) -> str:
-        return _reply(name, default, self.deliver, self.hosted, **kw)
+        return _reply(name, default, self.deliver, self.policy.overlay, **kw)
+
+    def tool_text(self, name: str, key: str = "description", default: str = "") -> str:
+        return _tool_text(name, key, default, self.deliver, self.policy.overlay)
+
+    def arg_text(self, name: str, arg: str) -> str:
+        return _arg_text(name, arg, self.deliver, self.policy.overlay)
+
+    result = staticmethod(_result)
+    error = staticmethod(_error)
 
     def guide(self, frame: str) -> str:
-        g = _guide(frame, self.deliver, self.hosted)
-        if not self.hosted:
+        g = _guide(frame, self.deliver, self.policy.overlay)
+        if self.policy.files:  # preferences the viewer saved on this machine
             prefs = _viewer_preferences(self.data_dir)
             if prefs:
                 return prefs + g
         return g
 
     def who(self, ctx: Context | None) -> dict[str, Any]:
-        """Hosted: the signed-in caller as `user=` for the service, after the rate limit; {} locally."""
-        h = self.hosted_obj
-        if h is None:
-            return {}
+        """Who is calling, as keyword arguments for the service; the policy may refuse the call."""
         try:
             request = ctx.request_context.request if ctx is not None else None
         except ValueError:
             request = None
-        user = user_of(request) if request is not None else None
-        if user is None:
-            raise ValueError("sign in required")
-        if not h.rate.allow(user.key):
-            raise ValueError(self.reply("rate_limit", "Over {n} tool calls a minute; wait a moment.", n=h.limits.calls_per_min))
-        return {"user": user}
+        return self.policy.caller(request)
 
     def root(self, shared: ListRootsResult | None, given: str) -> str | None:
         """The project folder: `project_dir`, else the client's first root, else the default."""
-        if self.hosted:
+        if not self.policy.files:  # no folder to read: the service refuses one that is given
             return given or None
         if not given:
             roots = _roots(shared)
@@ -397,20 +398,20 @@ class _McpApp:
         limit = (FILE_MAX_MB if self.by_file else 0.0) if max_mb is None else max(0.0, max_mb)
         try:
             u = self.who(ctx)
-            if path and not self.hosted and Path(path).expanduser().is_absolute():
+            if path and self.policy.files and Path(path).expanduser().is_absolute():
                 _check_inside(shared, path, "path")
             r = await self.service.export(handle, path, format, limit, **u)
         except ValueError as e:
             return _error(str(e))
         text = (
             self.reply(
-                "exported_hosted",
+                "exported_download",
                 "Saved on the server ({mb} MB, {duration}). Its owner can download it: {download}",
                 mb=f"{r['bytes'] / 1e6:.1f}",
                 duration=mmss(r["duration_s"]),
                 download=r["download"],
             )
-            if self.hosted
+            if "download" in r
             else self.reply(
                 "exported",
                 "Saved {path} ({mb} MB, {duration}). Send the user this file.",
@@ -427,7 +428,7 @@ class _McpApp:
             text += "\nThe player reported while rendering (untrusted text):\n" + "\n".join(f"- {e}" for e in r["errors"][:10])
         keys = (
             ("download", "format", "bytes", "duration_s", "shrunk", "silent")
-            if self.hosted
+            if "download" in r
             else ("path", "format", "bytes", "duration_s", "shrunk", "silent")
         )
         return _result(text, {"status": "exported", **{k: r[k] for k in keys}})
@@ -441,7 +442,7 @@ class _McpApp:
             return _result("No walkthroughs yet.", {"walkthroughs": []})
 
         def whose(r: dict[str, Any]) -> str:
-            if not self.hosted:
+            if "role" not in r:
                 return ""
             return " (yours)" if r["role"] == "yours" else f" (shared with you by {r['owner']}; view only)"
 
@@ -474,51 +475,19 @@ class _McpApp:
             content.append(TextContent(type="text", text=issues))
         return CallToolResult(content=content)
 
-    async def share(
-        self,
-        handle: str,
-        add: list[str] | None,
-        remove: list[str] | None,
-        company: bool | None,
-        ctx: Context | None,
-    ) -> CallToolResult:
-        try:
-            r = await self.service.share(handle, add, remove, company, **self.who(ctx))
-        except ValueError as e:
-            return _error(str(e))
-        people = ", ".join(r["shares"]) or self.reply("shared_nobody", "nobody")
-        text = self.reply(
-            "shared",
-            "Shared with: {people}. Whole company: {company}. Link: {url}",
-            people=people,
-            company="yes" if r["company"] else "no",
-            url=r["url"],
-        )
-        if r.get("unknown"):
-            text += "\n" + self.reply(
-                "share_unknown",
-                "Nobody has signed in here as {emails} yet: added anyway.",
-                emails=", ".join(r["unknown"]),
-            )
-        return _result(text, {"status": "shared", **r})
-
 
 def create_mcp(service: Any, project_dir_default: str | None = None, deliver: str = "link") -> MCPServer:
     """MCP server with showntell's tools, prompts and resources, backed by `service`. `deliver`
     is "link" when the user opens the player's link, "file" when they get an exported file."""
     if deliver not in DELIVER:
         raise ValueError(f"deliver must be one of {', '.join(DELIVER)}")
-    handler = _McpApp(service, project_dir_default, deliver)
+    handler = McpApp(service, project_dir_default, deliver)
 
-    def tool_text(name: str, key: str = "description", default: str = "") -> str:
-        return _tool_text(name, key, default, deliver, handler.hosted)
-
-    def arg_text(name: str, arg: str) -> str:
-        return _arg_text(name, arg, deliver, handler.hosted)
+    tool_text, arg_text = handler.tool_text, handler.arg_text
 
     mcp = MCPServer(
         "showntell",
-        instructions=texts(deliver, handler.hosted)["instructions"],
+        instructions=texts(deliver, handler.policy.overlay)["instructions"],
         version=__version__,
         website_url="https://github.com/rahimnathwani/showntell",
     )
@@ -628,26 +597,12 @@ def create_mcp(service: Any, project_dir_default: str | None = None, deliver: st
         text, data = _format_kind_help(kinds)
         return _result(text, data)
 
-    if handler.hosted:
+    handler.policy.add_tools(mcp, handler)
 
-        @mcp.tool(
-            title=tool_text("share_walkthrough", "title", "Share walkthrough"),
-            description=tool_text("share_walkthrough"),
-            annotations=WRITE,
-        )
-        async def share_walkthrough(
-            handle: Annotated[str, Field(description=arg_text("share_walkthrough", "handle"))],
-            add: Annotated[list[str] | None, Field(description=arg_text("share_walkthrough", "add"))] = None,
-            remove: Annotated[list[str] | None, Field(description=arg_text("share_walkthrough", "remove"))] = None,
-            company: Annotated[bool | None, Field(description=arg_text("share_walkthrough", "company"))] = None,
-            ctx: Context | None = None,
-        ) -> CallToolResult:
-            return await handler.share(handle, add, remove, company, ctx)
-
-    for name, p in texts(deliver, handler.hosted)["prompts"].items():
+    for name, p in texts(deliver, handler.policy.overlay)["prompts"].items():
         _register_prompt(mcp, name, p)
 
-    if not handler.hosted:
+    if handler.policy.single_user:  # a resource read names no caller
 
         @mcp.resource(
             "showntell://walkthroughs",

@@ -18,15 +18,12 @@ from mcp.server.mcpserver import MCPServer
 from starlette.requests import Request
 from starlette.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 
-from . import __version__, access, browser
-from .hosted import user_of
+from . import __version__, browser
+from .policy import LOCAL, Policy
 from .service import RPC_METHODS, LocalService, mmss
 
 log = logging.getLogger("showntell")
 STATIC = Path(__file__).parent / "static"
-
-# The owner's Share control in hosted mode: a row in the settings menu and its dialog.
-SHARE_HEAD = '<link rel="stylesheet" href="{{STATIC}}/share.css">\n<script type="module" src="{{STATIC}}/share.js"></script>\n'
 
 
 def add_routes(
@@ -37,26 +34,18 @@ def add_routes(
     stop: Callable[[], None] | None = None,
 ) -> None:
     store = service.store
-    hosted = store.hosted is not None
+    policy = store.policy
+    user_of = policy.user_of
 
     def session_or_404(request: Request):
-        """The walkthrough for a viewer's request: in hosted mode only for its owner and those it
-        is shared with, so anyone else gets the same 404 as for an id that does not exist."""
+        """The walkthrough for a viewer's request, if the policy lets them view it: anyone else
+        gets the same 404 as for an id that does not exist."""
         return store.viewable(request.path_params["wid"], user_of(request))
-
-    def seen(s) -> None:
-        if hosted:  # retention counts from the last view
-            s.w.viewed = time.time()
-            s._schedule_save()
 
     @mcp.custom_route("/", methods=["GET"])
     async def index(request: Request) -> Response:
-        user = user_of(request)
-        h = store.hosted
-        signout = h is not None and h.identity.login_url("/") is not None  # provider sign-in, not the dev login
-        page = render_index(
-            store.list(200, user), store.link_suffix, csrf=request.scope.get("showntell.csrf", ""), hosted=hosted, signout=signout
-        )
+        rows = store.list(200, user_of(request))
+        page = render_index(rows, store.link_suffix, csrf=request.scope.get("showntell.csrf", ""), policy=policy)
         return HTMLResponse(page, headers={"Cache-Control": "no-store"})
 
     @mcp.custom_route("/w/{wid}", methods=["GET"])
@@ -69,7 +58,7 @@ def add_routes(
         s = session_or_404(request)
         if not s:
             return HTMLResponse("Walkthrough not found", status_code=404)
-        seen(s)
+        policy.seen(s)
         return HTMLResponse(
             render_player(
                 s.w.title,
@@ -82,7 +71,7 @@ def add_routes(
                 description=s.w.description,
                 poster=f"{s.url}/poster.png" if (store.walk_dir(s.w.id) / "poster.png").is_file() else "",
                 csrf=request.scope.get("showntell.csrf", ""),
-                share=hosted and access.owns(s.w, user_of(request)),
+                head=policy.player_head(s.w, user_of(request)),
             ),
             headers={"Cache-Control": "no-store"},
         )
@@ -92,7 +81,7 @@ def add_routes(
         s = session_or_404(request)
         if not s:
             return JSONResponse({"error": "not found"}, status_code=404)
-        seen(s)
+        policy.seen(s)
         return JSONResponse(s.w.public(), headers={"Cache-Control": "no-store"})
 
     @mcp.custom_route("/w/{wid}/events", methods=["GET"])
@@ -100,25 +89,12 @@ def add_routes(
         s = session_or_404(request)
         if not s:
             return JSONResponse({"error": "not found"}, status_code=404)
-        wid, user = s.w.id, user_of(request)
+        user = user_of(request)
 
         def allowed() -> bool:
-            # Access is checked again on every event and keepalive, so a deleted walkthrough ends
-            # the stream, and (hosted) so do a removed share, signing out, an expired session or a
-            # sign-in rule the user no longer meets, within 15 s.
-            if s.deleted:
-                return False
-            h = store.hosted
-            if h is None:
-                return True
-            if store.viewable(wid, user) is not s:
-                return False
-            identity = h.identity
-            now = identity.from_cookie(request.headers)
-            if now is None or user is None or now.user.key != user.key:
-                return False
-            rule = getattr(identity.login, "allowed", None)
-            return rule is None or rule(user)
+            # Asked again on every event and keepalive, so a deleted walkthrough ends the stream,
+            # and so does whatever the policy ends it for, within 15 s.
+            return not s.deleted and policy.may_stream(store, s, user, request)
 
         async def stream():
             q = s.subscribe()
@@ -180,77 +156,34 @@ def add_routes(
             s._voice(*hit)
             s._changed({hit[0].id})
             return Response("Being voiced again", status_code=404)
-        return _file(store.narrator.cache_dir, f"{key}.wav", immutable=True, private=hosted)
+        return file_response(store.narrator.cache_dir, f"{key}.wav", immutable=True, private=not policy.single_user)
 
     @mcp.custom_route("/w/{wid}/poster.png", methods=["GET"])
     async def poster(request: Request) -> Response:
         if not session_or_404(request):
             return Response("Not found", status_code=404)
-        return _file(store.walk_dir(request.path_params["wid"]), "poster.png")
+        return file_response(store.walk_dir(request.path_params["wid"]), "poster.png")
 
     @mcp.custom_route("/w/{wid}/assets/{name}", methods=["GET"])
     async def assets(request: Request) -> Response:
         if not session_or_404(request):
             return Response("Not found", status_code=404)
-        return _file(store.walk_dir(request.path_params["wid"]) / "assets", request.path_params["name"])
+        return file_response(store.walk_dir(request.path_params["wid"]) / "assets", request.path_params["name"])
 
     @mcp.custom_route("/w/{wid}/delete", methods=["POST"])
     async def delete(request: Request) -> Response:
         wid = request.path_params["wid"]
-        if hosted and store.owned(wid, user_of(request)) is None:
+        if not policy.may_delete(store, wid, user_of(request)):
             return JSONResponse({"ok": False}, status_code=404)
         ok = store.delete(wid)
         return JSONResponse({"ok": ok}, status_code=200 if ok else 404)
 
-    if hosted:
-
-        @mcp.custom_route("/w/{wid}/shares", methods=["GET", "POST"])
-        async def shares(request: Request) -> Response:
-            """The page's Share control, for the owner only: who it is shared with, and changes to that
-            through the same checks as share_walkthrough."""
-            h = store.hosted
-            assert h is not None
-            s = store.owned(request.path_params["wid"], user_of(request))
-            if s is None:
-                return JSONResponse({"error": "not found"}, status_code=404)
-            if request.method == "POST":
-                try:
-                    body = await request.json()
-                    add, remove, company = body.get("add") or [], body.get("remove") or [], body.get("company")
-                    if not all(isinstance(x, str) for x in [*add, *remove]) or company not in (None, True, False):
-                        raise ValueError("bad request")
-                    unknown = service.share_session(s, add, remove, company)["unknown"]
-                except ValueError as e:
-                    return JSONResponse({"error": str(e)}, status_code=400)
-                except Exception:
-                    return JSONResponse({"error": "bad request"}, status_code=400)
-            else:
-                unknown = []
-            return JSONResponse(
-                {
-                    "shares": s.w.shares,
-                    "company": s.w.company,
-                    "owner": s.w.owner.get("email", ""),
-                    "domains": h.allowed_domains,
-                    "unknown": unknown,
-                }
-            )
-
-        @mcp.custom_route("/w/{wid}/exports/{name}", methods=["GET"])
-        async def exported(request: Request) -> Response:
-            """An MP4 or page made by export_walkthrough, for the owner only."""
-            s = store.owned(request.path_params["wid"], user_of(request))
-            if s is None:
-                return Response("Not found", status_code=404)
-            r = _file(store.walk_dir(s.w.id) / "exports", request.path_params["name"])
-            r.headers["Cache-Control"] = "private, no-store"
-            r.headers["Content-Disposition"] = "attachment"
-            return r
+    policy.add_routes(mcp, service)
 
     @mcp.custom_route("/static/{path:path}", methods=["GET"])
     async def static(request: Request) -> Response:
-        r = _file(STATIC, request.path_params["path"])
-        if request.path_params["path"] == "embed.js" and not hosted:
+        r = file_response(STATIC, request.path_params["path"])
+        if request.path_params["path"] == "embed.js" and policy.single_user:
             r.headers["Access-Control-Allow-Origin"] = "*"  # for pages on other sites that embed a player
         return r
 
@@ -282,7 +215,7 @@ def add_routes(
 
     @mcp.custom_route("/api/rpc/{method}", methods=["POST"])
     async def rpc(request: Request) -> Response:
-        if hosted:  # the stdio shim's route; HostedGuard refuses it before it gets here
+        if not policy.single_user:  # the stdio shim's route: one user's machine only
             return JSONResponse({"error": "not found"}, status_code=404)
         auth = request.headers.get("authorization", "")
         if not secrets.compare_digest(auth, f"Bearer {rpc_token}"):
@@ -308,7 +241,7 @@ def _shutdown() -> None:
     os.kill(os.getpid(), signal.SIGTERM)
 
 
-def _file(base: Path, rel: str, immutable: bool = False, private: bool = False) -> Response:
+def file_response(base: Path, rel: str, immutable: bool = False, private: bool = False) -> Response:
     path = (base / rel).resolve()
     if not path.is_relative_to(base.resolve()) or not path.is_file():
         return Response("Not found", status_code=404)
@@ -328,7 +261,7 @@ def render_player(
     description: str = "",
     poster: str = "",
     csrf: str = "",
-    share: bool = False,
+    head: str = "",
 ) -> str:
     from .themes import THEMES, clean_tokens, style_attr
 
@@ -347,25 +280,24 @@ def render_player(
         .replace("{{TOKENS}}", style)
         .replace("{{REPORT_KEY}}", report_key if live else "")
         .replace("{{CSRF}}", html.escape(csrf))
-        .replace("</head>", SHARE_HEAD + "</head>" if share else "</head>")
+        .replace("</head>", head + "</head>")
         .replace("{{STATIC}}", static)
         .replace("{{LIVE}}", "1" if live else "0")
         .replace("{{VERSION}}", __version__)
     )
 
 
-def render_index(rows: list[dict[str, Any]], suffix: str, csrf: str = "", hosted: bool = False, signout: bool = False) -> str:
-    """The gallery. Hosted: the viewer's own walkthroughs, then those shared with them, which
-    have no Delete button."""
+def render_index(rows: list[dict[str, Any]], suffix: str, csrf: str = "", policy: Policy = LOCAL) -> str:
+    """The gallery: the viewer's own walkthroughs, then those shared with them (rows whose
+    `role` is "shared"), which have no Delete button."""
     items = []
-    if hosted:
-        rows = [r for r in rows if r.get("role") == "yours"] + [r for r in rows if r.get("role") == "shared"]
+    rows = sorted(rows, key=lambda r: r.get("role") == "shared")
     for r in rows:
         when = time.strftime("%d %b %Y, %H:%M", time.localtime(r["created"]))
         badge = '<span class="badge">writing</span>' if r["status"] != "finished" else ""
         desc = f'<span class="desc">{html.escape(r["description"])}</span>' if r.get("description") else ""
         thumb = f'<img class="thumb" src="/w/{r["id"]}/poster.png" alt="">' if r.get("poster") else '<span class="thumb"></span>'
-        shared = hosted and r.get("role") == "shared"
+        shared = r.get("role") == "shared"
         by = f" · shared by {html.escape(r.get('owner', ''))}" if shared else ""
         button = "" if shared else f'<button class="del" title="Delete" aria-label="Delete {html.escape(r["title"])}">Delete</button>'
         items.append(
@@ -375,13 +307,4 @@ def render_index(rows: list[dict[str, Any]], suffix: str, csrf: str = "", hosted
         )
     body = "\n".join(items) or '<li class="empty">No walkthroughs yet. Ask your coding agent for one.</li>'
     page = (STATIC / "index.html").read_text(encoding="utf-8").replace("{{ROWS}}", body).replace("{{VERSION}}", __version__)
-    # A hosted server voices them itself, and its users have no showntell to run.
-    where, hint = (
-        ("this server", "Ask your agent for a walkthrough.")
-        if hosted
-        else ("this machine", "Ask your agent for a walkthrough, or run <code>showntell play file.md</code>.")
-    )
-    page = page.replace("{{WHERE}}", where).replace("{{HINT}}", hint)
-    if signout:
-        page = page.replace("</footer>", ' · <button class="signout">Sign out</button></footer>')
-    return page.replace("{{CSRF}}", html.escape(csrf))
+    return policy.index_page(page).replace("{{CSRF}}", html.escape(csrf))

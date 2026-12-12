@@ -21,7 +21,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from . import access, source_edit, themes
+from . import source_edit, themes
 from .build import SPEED_RANGE, Builder
 from .checks import cues_bunched
 from .format import Parser
@@ -38,6 +38,7 @@ from .model import (
     public_slide,
     slide_from_state,
 )
+from .policy import Policy
 from .source_edit import HEADING_LINE, heading_for, heading_with_id
 from .speech.base import resolve_voice
 from .speech.narrator import Narrator, cue_time
@@ -69,7 +70,7 @@ class Session:
     def __init__(self, store: Store, w: Walkthrough) -> None:
         self.store = store
         self.w = w
-        self.builder = Builder(w, store.walk_dir(w.id) / "assets", hosted=store.hosted is not None)
+        self.builder = Builder(w, store.walk_dir(w.id) / "assets", store.policy)
         self.subscribers: set[asyncio.Queue] = set()
         self.player_issues: list[Issue] = []
         self.had_player_issues: set[str] = set()
@@ -90,15 +91,13 @@ class Session:
     # -- writing ------------------------------------------------------------------------
 
     def add(self, markdown: str) -> dict:
-        lim = self.store.hosted.limits if self.store.hosted else None
-        if lim:
-            self._check_size(markdown, lim)
+        self.store.policy.check_markdown(markdown)
         if self.w.status == "finished":
             self.w.status = "writing"  # adding after finishing reopens it
         if len(self.source) + len(markdown) > MAX_SOURCE_BYTES:
             raise LimitError("this walkthrough is over 1 MB of Markdown; start a new one")
         before = len(self.w.slides)
-        # Kept to put back if the call fails part way, or (hosted) goes over a limit.
+        # Kept to put back if the call fails part way, or goes over the policy's limits.
         # Deep-copy together so old_b.w stays aliased to old_w.
         old_w, old_b = copy.deepcopy((self.w, self.builder))
         old_source = self.source
@@ -118,11 +117,10 @@ class Session:
                 "Split it into a series.",
             )
         spoken = narration_seconds(self.w)
-        if lim:
-            over = self._over_limits(lim, len(self.w.slides), spoken)
-            if over:
-                self.w, self.builder, self.source = old_w, old_b, old_source
-                raise LimitError(over)
+        over = self.store.policy.over_limits(len(self.w.slides), spoken)
+        if over:
+            self.w, self.builder, self.source = old_w, old_b, old_source
+            raise LimitError(over)
         if spoken > TARGET_S and "too_long" not in self.reported:
             self.reported.add("too_long")
             b._issue(
@@ -135,40 +133,8 @@ class Session:
         self._changed(b.changed, meta=self.w.cited != cited)
         return {"slides": len(self.w.slides) - before, "says": len(b.new_says), "issues": list(b.issues)}
 
-    def _check_size(self, markdown: str, lim) -> None:
-        """Hosted: cap one call's Markdown before it is parsed."""
-        size = len(markdown.encode())
-        if size > lim.markdown_kb * 1024:
-            from .hosted import say
-
-            raise LimitError(
-                say(
-                    "markdown_too_big",
-                    "This call carries {kb:.0f} KB of Markdown; the limit is {limit:g} KB.",
-                    kb=size / 1024,
-                    limit=lim.markdown_kb,
-                )
-            )
-
-    def _over_limits(self, lim, slides: int, spoken: float) -> str:
-        """Hosted: why the walkthrough would be past its slide or narration limit, or ''."""
-        from .hosted import say
-
-        if slides > lim.slides:
-            return say("too_many_slides", "That would make {n} slides; the limit is {limit}.", n=slides, limit=lim.slides)
-        if spoken > lim.narration_min * 60:
-            return say(
-                "narration_limit",
-                "That would make about {minutes} of narration; the limit is {limit:g} minutes.",
-                minutes=f"{int(spoken // 60)}:{int(spoken % 60):02d}",
-                limit=lim.narration_min,
-            )
-        return ""
-
     def revise(self, slide_id: str, markdown: str) -> dict:
-        lim = self.store.hosted.limits if self.store.hosted else None
-        if lim:
-            self._check_size(markdown, lim)
+        self.store.policy.check_markdown(markdown)
         idx = next((i for i, s in enumerate(self.w.slides) if s.id == slide_id), None)
         if idx is None:
             raise NotFoundError(f"no slide `{slide_id}`. Slides: {', '.join(s.id for s in self.w.slides)}")
@@ -205,12 +171,11 @@ class Session:
         for i, say in enumerate(new.says):
             say.id = f"{new.id}.{i + 1}.{new.rev}"
         b._check_finished_slide(new)
-        if lim:
-            others = [x for x in self.w.slides if x is not old]
-            spoken = sum(x.duration or len(x.text.split()) / 2.7 for sl in [*others, new] for x in sl.says if x.text)
-            over = self._over_limits(lim, len(self.w.slides), spoken)
-            if over:
-                raise LimitError(over)
+        others = [x for x in self.w.slides if x is not old]
+        spoken = sum(x.duration or len(x.text.split()) / 2.7 for sl in [*others, new] for x in sl.says if x.text)
+        over = self.store.policy.over_limits(len(self.w.slides), spoken)
+        if over:
+            raise LimitError(over)
         issues = list(dict.fromkeys(issues + [x for x in b.issues if x not in issues]))
         self._take_notes(scratch)  # every check has passed: from here on the walkthrough changes
         # Previous player findings on this slide were for its old layout; let a re-check report afresh.
@@ -310,9 +275,7 @@ class Session:
     def insert(self, after: str, markdown: str) -> dict:
         """Put new slides right after slide `after`: built, checked and voiced as revise_slide
         builds a slide, with ids kept apart from every slide there is."""
-        lim = self.store.hosted.limits if self.store.hosted else None
-        if lim:
-            self._check_size(markdown, lim)
+        self.store.policy.check_markdown(markdown)
         self._check_settled("insert slides")
         idx = next((i for i, s in enumerate(self.w.slides) if s.id == after), None)
         if idx is None:
@@ -332,11 +295,10 @@ class Session:
             raise ValueError("the Markdown has no slide in it")
         if len(self.w.slides) + len(new) > MAX_SLIDES:
             raise ValueError(f"that would make {len(self.w.slides) + len(new)} slides; keep it under {MAX_SLIDES}")
-        if lim:
-            spoken = sum(x.duration or len(x.text.split()) / 2.7 for sl in [*self.w.slides, *new] for x in sl.says if x.text)
-            over = self._over_limits(lim, len(self.w.slides) + len(new), spoken)
-            if over:
-                raise ValueError(over)
+        spoken = sum(x.duration or len(x.text.split()) / 2.7 for sl in [*self.w.slides, *new] for x in sl.says if x.text)
+        over = self.store.policy.over_limits(len(self.w.slides) + len(new), spoken)
+        if over:
+            raise ValueError(over)
         taken = {s.id for s in self.w.slides} | set(self.staged)
         sources = text.split("\n")
         heads = [s.line for s in new] + [len(sources) + 1]
@@ -461,7 +423,7 @@ class Session:
         lead = Slide(id="\0lead", kind="title", says=[Say(id="\0lead.1", text="Lead.", status="ready")])
         if after_first:
             scratch.slides.append(lead)
-        b = Builder(scratch, self.store.walk_dir(self.w.id) / "assets", hosted=self.store.hosted is not None)
+        b = Builder(scratch, self.store.walk_dir(self.w.id) / "assets", self.store.policy)
         b.add(text + "\n", check_last=False)
         if after_first:
             scratch.slides.remove(lead)
@@ -814,7 +776,7 @@ class Store:
         default_voice: str = "af_heart",
         open_browser: bool = False,
         link_suffix: str = "",
-        hosted=None,
+        policy: Policy | None = None,
         max_sessions: int = MAX_CACHED_SESSIONS,
     ) -> None:
         self.data_dir = data_dir
@@ -824,7 +786,7 @@ class Store:
         self.default_theme = themes.DEFAULT
         self.open_browser = open_browser
         self.link_suffix = link_suffix  # e.g. "?t=token" when serving beyond localhost
-        self.hosted = hosted  # hosted.Hosted in hosted mode: owners, shares and limits apply
+        self.policy = policy or Policy()  # local unless given: who may do what, and within what limits
         self.max_sessions = max_sessions
         self.loop: asyncio.AbstractEventLoop | None = None
         self.sessions: dict[str, Session] = {}
@@ -930,25 +892,24 @@ class Store:
         return s
 
     def by_handle(self, handle: str, user=None) -> Session:
-        """The walkthrough a handle names. In hosted mode only its owner gets it; anyone else
+        """The walkthrough a handle names, for someone the policy lets change it; anyone else
         is told the handle is unknown, as for one that does not exist."""
         wid, _, key = (handle or "").strip().partition(".")
         s = self.get(wid)
-        if s is None or not secrets.compare_digest(s.w.key, key) or (self.hosted and not access.owns(s.w, user)):
+        if s is None or not secrets.compare_digest(s.w.key, key) or not self.policy.owns(s.w, user):
             raise NotFoundError(UNKNOWN_HANDLE)
         return s
 
     def viewable(self, wid: str, user=None) -> Session | None:
-        """The walkthrough for a page or file request: in hosted mode only for its owner and
-        those it is shared with."""
+        """The walkthrough for a page or file request, for someone the policy lets view it."""
         s = self.get(wid)
-        if s is None or (self.hosted and not access.can_view(s.w, user)):
+        if s is None or not self.policy.can_view(s.w, user):
             return None
         return s
 
     def owned(self, wid: str, user=None) -> Session | None:
         s = self.get(wid)
-        if s is None or (self.hosted and not access.owns(s.w, user)):
+        if s is None or not self.policy.owns(s.w, user):
             return None
         return s
 
@@ -989,17 +950,13 @@ class Store:
             return None
 
     def list(self, limit: int = 50, user=None) -> _List[dict[str, Any]]:
-        """Recent walkthroughs, newest change first. In hosted mode only those `user` may see,
-        each with its `role` ("yours" or "shared"); shared ones carry no handle."""
+        """Recent walkthroughs, newest change first: those the policy lets `user` see, as it shows them."""
         out = []
         for d in self.walk_dir("x").parent.iterdir():
             data = self.summary(d.name)
             if data is None:
                 continue
-            role = access.role(data, user) if self.hosted else ""
-            if self.hosted and not role:
-                continue
-            out.append(
+            row = self.policy.list_row(
                 {
                     "id": data["id"],
                     "title": data["title"],
@@ -1013,13 +970,12 @@ class Store:
                     "slides": data["slides"],
                     "duration": data["duration"],
                     "url": f"{self.base_url}/w/{data['id']}{self.link_suffix}",
-                }
+                },
+                data,
+                user,
             )
-            if self.hosted:
-                out[-1]["role"] = role
-                out[-1]["owner"] = data["owner"].get("email", "")
-                if role != "yours":
-                    del out[-1]["handle"]
+            if row is not None:
+                out.append(row)
         out.sort(key=lambda r: r["updated"], reverse=True)
         return out[:limit]
 

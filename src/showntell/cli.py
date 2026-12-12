@@ -145,7 +145,7 @@ def main(argv: list[str] | None = None) -> None:
 
 def run_shim(cfg: Config) -> None:
     from . import daemon
-    from .server import create_mcp
+    from .mcp_tools import create_mcp
     from .service import RemoteService
 
     def say(msg: str) -> None:
